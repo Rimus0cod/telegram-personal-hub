@@ -218,6 +218,7 @@
 .food-results b { font-size: 12px; overflow-wrap: anywhere; }
 .food-results small { font-size: 10px; }
 .food-results em { color: var(--accent-strong); font-style: normal; font-weight: 600; }
+.food-results .machine-translation-badge, .food-preview .machine-translation-badge { display: inline-flex; margin-left: 6px; padding: 2px 5px; border: 1px solid var(--accent-soft); border-radius: 999px; color: var(--muted); font-size: 9px; font-weight: 500; vertical-align: middle; }
 .food-results > button > svg { flex: 0 0 auto; color: var(--accent-strong); }
 .food-results > p { padding: 12px 2px; color: var(--muted); font-size: 11px; }
 .food-preview {

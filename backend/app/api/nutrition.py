@@ -15,6 +15,7 @@ from app.models.models import (
     FoodBarcode,
     FoodSource,
     MealEntry,
+    PersonalFood,
     SavedRecipe,
     User,
 )
@@ -33,8 +34,35 @@ class CatalogFoodInput(BaseModel):
     fat: float = Field(ge=0, le=100)
 
 
+class PersonalFoodInput(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    brand: str = Field(default="", max_length=120)
+    barcode: str | None = Field(default=None, pattern=r"^\d{8,14}$")
+    kcal: float = Field(ge=0, le=1000)
+    protein: float = Field(default=0, ge=0, le=100)
+    carbs: float = Field(default=0, ge=0, le=100)
+    fat: float = Field(default=0, ge=0, le=100)
+
+
+class PersonalFoodUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    brand: str | None = Field(default=None, max_length=120)
+    kcal: float | None = Field(default=None, ge=0, le=1000)
+    protein: float | None = Field(default=None, ge=0, le=100)
+    carbs: float | None = Field(default=None, ge=0, le=100)
+    fat: float | None = Field(default=None, ge=0, le=100)
+
+
 def catalog_food(row: CommunityFood):
     return {"found": True, "source": "community", "product": {
+        "code": row.barcode, "product_name": row.name, "brands": row.brand,
+        "nutriments": {"energy-kcal_100g": row.kcal, "proteins_100g": row.protein,
+                       "carbohydrates_100g": row.carbs, "fat_100g": row.fat}}}
+
+
+def personal_food_product(row: PersonalFood):
+    """Barcode-lookup payload for one of the user's own products."""
+    return {"found": True, "source": "personal", "product": {
         "code": row.barcode, "product_name": row.name, "brands": row.brand,
         "nutriments": {"energy-kcal_100g": row.kcal, "proteins_100g": row.protein,
                        "carbohydrates_100g": row.carbs, "fat_100g": row.fat}}}
@@ -191,6 +219,29 @@ def serialize_community_catalog_item(row: CommunityFood):
     }
 
 
+def serialize_personal_food(row: PersonalFood):
+    return {
+        "id": f"personal:{row.id}", "barcode": row.barcode,
+        "source": "personal", "source_id": row.barcode or f"personal:{row.id}",
+        "name": row.name, "name_original": row.name, "name_ru": row.name,
+        "name_uk": None, "display_language": "und", "brand": row.brand,
+        "category": "Мои продукты", "type": "ingredient",
+        "kcal": row.kcal, "protein": row.protein,
+        "carbs": row.carbs, "fat": row.fat,
+        "nutrients": {
+            "reference_amount": 100, "reference_unit": "g",
+            "kcal": row.kcal, "protein": row.protein,
+            "carbs": row.carbs, "fat": row.fat,
+            "fiber": None, "sugar": None, "sodium": None, "saturated_fat": None,
+        },
+        "serving_size": row.serving_size, "serving_unit": row.serving_unit,
+        "servings": [{"amount": 100, "unit": "g", "grams": 100, "description": "100 g", "is_default": True}],
+        "translations": {}, "aliases": [], "search_terms": [row.name],
+        "preparation_state": None, "approximate": False, "source_url": None,
+        "review_status": "approved",
+    }
+
+
 def catalog_product_from_item(row: CatalogItem, barcode: str, language: str = "ru"):
     translation = _choose_translation(row, language)
     profile = _primary_nutrient(row)
@@ -287,6 +338,15 @@ def lookup_catalog_food(barcode: str, db: Session = Depends(get_db), user: User 
     # Variable-measure EAN-13 (prefix 2): first seven digits identify the PLU;
     # the remaining digits encode weight/price and the check digit.
     weighted = len(code) == 13 and code.startswith("2")
+    # A user's own saved product always wins over the shared catalogs and the
+    # upstream provider, so a corrected personal entry is what they see again.
+    personal = (
+        db.query(PersonalFood)
+        .filter(PersonalFood.user_id == user.id, PersonalFood.barcode == code)
+        .first()
+    )
+    if personal:
+        return personal_food_product(personal)
     if weighted:
         row = db.query(CommunityFood).filter(CommunityFood.barcode_prefix == code[:7]).first()
         if row:
@@ -355,6 +415,87 @@ def add_catalog_food(payload: CatalogFoodInput, db: Session = Depends(get_db), u
         raise HTTPException(409, "This barcode is already in the shared catalog") from None
     db.refresh(row)
     return catalog_food(row)
+
+
+@router.get("/personal-foods")
+def list_personal_foods(db: Session = Depends(get_db), user: User = Depends(current_user)):
+    rows = (db.query(PersonalFood).filter(PersonalFood.user_id == user.id)
+            .order_by(PersonalFood.name).all())
+    return [serialize_personal_food(row) for row in rows]
+
+
+@router.post("/personal-foods", status_code=201)
+def create_personal_food(payload: PersonalFoodInput, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    name = payload.name.strip()
+    brand = payload.brand.strip()
+    barcode = payload.barcode
+    prefix = barcode[:7] if barcode and len(barcode) == 13 and barcode.startswith("2") else None
+
+    if barcode:
+        row = (db.query(PersonalFood)
+               .filter(PersonalFood.user_id == user.id, PersonalFood.barcode == barcode)
+               .first())
+        if row is not None:
+            row.name = name
+            row.brand = brand
+            row.kcal = payload.kcal
+            row.protein = payload.protein
+            row.carbs = payload.carbs
+            row.fat = payload.fat
+            row.normalized_name = normalize_text(name)[:200]
+            db.commit()
+            db.refresh(row)
+            return serialize_personal_food(row)
+
+    row = PersonalFood(
+        user_id=user.id, barcode=barcode, barcode_prefix=prefix, name=name,
+        normalized_name=normalize_text(name)[:200], brand=brand,
+        kcal=payload.kcal, protein=payload.protein, carbs=payload.carbs, fat=payload.fat,
+    )
+    db.add(row)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        existing = (db.query(PersonalFood)
+                    .filter(PersonalFood.user_id == user.id, PersonalFood.barcode == barcode)
+                    .first())
+        if existing is None:
+            raise
+        raise HTTPException(409, "This product is already in your personal foods") from None
+    db.refresh(row)
+    return serialize_personal_food(row)
+
+
+@router.patch("/personal-foods/{personal_food_id}")
+def update_personal_food(personal_food_id: int, payload: PersonalFoodUpdate,
+                         db: Session = Depends(get_db), user: User = Depends(current_user)):
+    row = (db.query(PersonalFood)
+           .filter(PersonalFood.id == personal_food_id, PersonalFood.user_id == user.id)
+           .first())
+    if row is None:
+        raise HTTPException(404, "Personal food not found")
+    data = payload.model_dump(exclude_unset=True)
+    if data.get("name") is not None:
+        data["name"] = data["name"].strip()
+        data["normalized_name"] = normalize_text(data["name"])[:200]
+    for key, value in data.items():
+        if value is not None:
+            setattr(row, key, value)
+    db.commit()
+    db.refresh(row)
+    return serialize_personal_food(row)
+
+
+@router.delete("/personal-foods/{personal_food_id}", status_code=204)
+def delete_personal_food(personal_food_id: int, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    row = (db.query(PersonalFood)
+           .filter(PersonalFood.id == personal_food_id, PersonalFood.user_id == user.id)
+           .first())
+    if row is None:
+        raise HTTPException(404, "Personal food not found")
+    db.delete(row)
+    db.commit()
 
 
 @router.get("/catalog-search")

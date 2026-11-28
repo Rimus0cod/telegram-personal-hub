@@ -9,8 +9,9 @@ Design notes
 * Search terms are derived data.  ``food_search_terms`` stores one row per
   (food, language, term type, normalized term) and is rebuilt by imports, the
   translation workflow and ``search reindex``.
-* Only approved translations are searchable.  Pending machine translations are
-  stored in ``food_translations`` but stay out of the index until reviewed.
+* Approved translations get normal ranking. Pending Russian/Ukrainian machine
+  translations are still indexed, at a lower rank, and keep their visible
+  pending status.
 * Transliterations are generated variants, never written to ``food_aliases``.
 * Canonical identity and nutrient values are never touched by search code.
 """
@@ -34,7 +35,9 @@ from app.models.models import (
     FoodTranslation,
 )
 
-TERM_TYPES = ("canonical", "translation", "alias", "transliteration")
+TERM_TYPES = (
+    "canonical", "translation", "machine", "alias", "transliteration",
+)
 APPROVED = "approved"
 
 _APOSTROPHES = "'’‘`´ʹ"
@@ -68,14 +71,17 @@ _TABLES = {"ru": _RU_TABLE, "uk": _UK_TABLE}
 _TIERS: dict[tuple[str, str], int] = {
     ("canonical", "exact"): 100,
     ("translation", "exact"): 90,
+    ("machine", "exact"): 65,
     ("alias", "exact"): 80,
     ("transliteration", "exact"): 70,
     ("canonical", "prefix"): 60,
     ("translation", "prefix"): 56,
+    ("machine", "prefix"): 42,
     ("alias", "prefix"): 52,
     ("transliteration", "prefix"): 45,
     ("canonical", "partial"): 30,
     ("translation", "partial"): 27,
+    ("machine", "partial"): 18,
     ("alias", "partial"): 24,
     ("transliteration", "partial"): 20,
 }
@@ -178,11 +184,13 @@ def build_search_terms(
     names: Iterable[str],
     translations: Iterable[tuple[str, str, str]],
     aliases: Iterable[tuple[str, str]],
+    machine_translations: Iterable[tuple[str, str, str]] = (),
 ) -> list[SearchTerm]:
     """Build deduplicated search terms for one food.
 
-    ``translations`` is ``(language, name, review_status)``; only approved
-    translations are indexed.  ``aliases`` is ``(language, alias)``.
+    `translations` is `(language, name, review_status)`; only approved
+    translations are indexed at normal rank. Russian/Ukrainian pending machine
+    translations are separately indexed at lower rank. `aliases` is a pair.
     """
     terms: list[SearchTerm] = []
     seen: set[tuple[str, str, str]] = set()
@@ -206,6 +214,9 @@ def build_search_terms(
         if (review_status or "").lower() != APPROVED:
             continue
         add(language, "translation", name)
+    for language, name, review_status in machine_translations:
+        if (review_status or "").lower() == "pending" and language.lower() in {"ru", "uk"}:
+            add(language, "machine", name)
     for language, alias in aliases:
         add(language or "und", "alias", alias)
 
@@ -224,6 +235,11 @@ def terms_for_food(food: CatalogItem) -> list[SearchTerm]:
             for row in food.translations
         ],
         aliases=[(row.language, row.alias) for row in food.aliases],
+        machine_translations=[
+            (row.language, row.name, row.review_status)
+            for row in food.translations
+            if row.translation_status == "machine"
+        ],
     )
 
 
@@ -257,6 +273,10 @@ def rebuild_search_terms_for_food_id(session: Session, food_id: int) -> int:
         translations=[(row.language, row.name, row.review_status)
                       for row in translations],
         aliases=[(row.language, row.alias) for row in aliases],
+        machine_translations=[
+            (row.language, row.name, row.review_status)
+            for row in translations if row.translation_status == "machine"
+        ],
     )
     for term in terms:
         session.add(FoodSearchTerm(

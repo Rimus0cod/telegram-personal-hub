@@ -115,6 +115,37 @@ class CommunityFood(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
+class PersonalFood(Base):
+    """A user's own product with owner-supplied nutrients (per 100 g).
+
+    Scoped to one account: rows are never shared, never indexed in the shared
+    search, and never exported through the community catalog.  This is where a
+    scanned barcode with missing macros, or a fully custom product, is saved so
+    manual entries cannot pollute the shared database.
+    """
+    __tablename__ = "personal_foods"
+    __table_args__ = (
+        Index("uq_personal_foods_user_barcode", "user_id", "barcode", unique=True),
+        Index("ix_personal_foods_user_name", "user_id", "name"),
+        Index("ix_personal_foods_normalized", "normalized_name"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    barcode: Mapped[str | None] = mapped_column(String(14))
+    barcode_prefix: Mapped[str | None] = mapped_column(String(7))
+    name: Mapped[str] = mapped_column(String(200))
+    normalized_name: Mapped[str | None] = mapped_column(String(200))
+    brand: Mapped[str] = mapped_column(String(120), default="")
+    kcal: Mapped[float] = mapped_column(Double, default=0)
+    protein: Mapped[float] = mapped_column(Double, default=0)
+    carbs: Mapped[float] = mapped_column(Double, default=0)
+    fat: Mapped[float] = mapped_column(Double, default=0)
+    serving_size: Mapped[float] = mapped_column(Double, default=100)
+    serving_unit: Mapped[str] = mapped_column(String(8), default="g")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
+
+
 class CatalogItem(Base):
     """Curated, shared food catalog stored independently of barcode products.
 

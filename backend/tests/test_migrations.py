@@ -16,7 +16,7 @@ import pytest
 
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
-HEAD = "0009_recipe_composition"
+HEAD = "0010_personal_foods"
 LEGACY_REVISION = "0002_add_last_city"
 
 
@@ -955,6 +955,31 @@ _EXPECTED_SCHEMA = {
             "ix_catalog_foods_active": (("is_active",), False),
         },
     },
+    "personal_foods": {
+        "columns": {
+            "id": ("INTEGER", False, None),
+            "user_id": ("INTEGER", False, None),
+            "barcode": ("VARCHAR(14)", True, None),
+            "barcode_prefix": ("VARCHAR(7)", True, None),
+            "name": ("VARCHAR(200)", False, None),
+            "normalized_name": ("VARCHAR(200)", True, None),
+            "brand": ("VARCHAR(120)", False, None),
+            "kcal": ("DOUBLE", False, None),
+            "protein": ("DOUBLE", False, None),
+            "carbs": ("DOUBLE", False, None),
+            "fat": ("DOUBLE", False, None),
+            "serving_size": ("DOUBLE", False, None),
+            "serving_unit": ("VARCHAR(8)", False, None),
+            "created_at": ("DATETIME", False, None),
+            "updated_at": ("DATETIME", False, None),
+        },
+        "indexes": {
+            "ix_personal_foods_user_id": (("user_id",), False),
+            "uq_personal_foods_user_barcode": (("user_id", "barcode"), True),
+            "ix_personal_foods_user_name": (("user_id", "name"), False),
+            "ix_personal_foods_normalized": (("normalized_name",), False),
+        },
+    },
 }
 
 GLOBAL_CATALOG_TABLES = {
@@ -1741,6 +1766,31 @@ _PG_EXPECTED_SCHEMA = {
             "ix_catalog_foods_type_name": (("type", "name"), False),
             "ix_catalog_foods_category": (("category",), False),
             "ix_catalog_foods_active": (("is_active",), False),
+        },
+    },
+    "personal_foods": {
+        "columns": {
+            "id": ("INTEGER", False, "<sequence>"),
+            "user_id": ("INTEGER", False, None),
+            "barcode": ("VARCHAR(14)", True, None),
+            "barcode_prefix": ("VARCHAR(7)", True, None),
+            "name": ("VARCHAR(200)", False, None),
+            "normalized_name": ("VARCHAR(200)", True, None),
+            "brand": ("VARCHAR(120)", False, None),
+            "kcal": ("DOUBLE PRECISION", False, None),
+            "protein": ("DOUBLE PRECISION", False, None),
+            "carbs": ("DOUBLE PRECISION", False, None),
+            "fat": ("DOUBLE PRECISION", False, None),
+            "serving_size": ("DOUBLE PRECISION", False, None),
+            "serving_unit": ("VARCHAR(8)", False, None),
+            "created_at": ("TIMESTAMP WITH TIME ZONE", False, None),
+            "updated_at": ("TIMESTAMP WITH TIME ZONE", False, None),
+        },
+        "indexes": {
+            "ix_personal_foods_user_id": (("user_id",), False),
+            "uq_personal_foods_user_barcode": (("user_id", "barcode"), True),
+            "ix_personal_foods_user_name": (("user_id", "name"), False),
+            "ix_personal_foods_normalized": (("normalized_name",), False),
         },
     },
 }

@@ -331,7 +331,10 @@ def extract_servings(portions: Iterable[dict[str, Any]]) -> list[dict[str, Any]]
         if not isinstance(portion, dict):
             continue
         grams = _float_or_none(portion.get("gramWeight"))
-        if grams is None or grams <= 0 or grams > 100_000:
+        # catalog_foods.serving_size has a 0.1 minimum. Tiny measures such as
+        # a 0.02 g saccharin tablet cannot be used as the canonical default;
+        # ignore them and prefer a usable alternative (or fall back to 100 g).
+        if grams is None or grams < 0.1 or grams > 100_000:
             continue
         amount = (
             _float_or_none(portion.get("amount"))

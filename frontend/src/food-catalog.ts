@@ -38,6 +38,7 @@ export type CatalogFood = {
     is_default: boolean;
   }>;
   fromCatalog?: boolean;
+  translationStatus?: string;
 };
 
 export type CatalogFoodItem = CatalogFood & {

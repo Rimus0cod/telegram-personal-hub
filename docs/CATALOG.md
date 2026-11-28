@@ -39,6 +39,7 @@ Adding a language does **not** add a column. It inserts a row in `food_translati
 - API fallback order: requested language → primary subtag → `en` → `ru` → `uk` → primary translation → canonical name.
 - Original source names stay in `name_original` and in the original-language translation.
 - Machine translations must use `translation_status='machine'` and `review_status='pending'`.
+- Pending machine translations in Russian and Ukrainian are shown when the Telegram/browser interface language selects them and are searchable at a lower ranking than approved translations. The UI labels these names as “Автоперевод” / “Машинний переклад”; they remain pending and are never represented as reviewed. Other machine translations remain excluded from search until review.
 - Translation never changes nutrient values, the canonical `id`, or `source`/`source_id`.
 
 ## Nutrient policy
@@ -128,11 +129,11 @@ Import guarantees:
 
 ### Datasets
 
-| Dataset | Release used | Format | Pilot | Notes |
+| Dataset | Release used | Format | Snapshot rows | Notes |
 |---|---|---|---|---|
-| Foundation Foods | October 2026 (`2026-10-29`) | JSON | yes | Primary ingredient source; analytical samples. |
-| SR Legacy | April 2018 | JSON or CSV | supported, not piloted | Final SR release; classic products. |
-| FNDDS (Survey) | October 2024 | JSON or CSV | structure verified, not imported | Prepared/survey foods; larger download. |
+| Foundation Foods | October 2026 (`2026-10-29`) | JSON | 364 staged records | Primary ingredient source; analytical samples. |
+| SR Legacy | April 2018 | JSON or CSV | 7,793 staged records | Broad classic foods; includes ingredient and prepared-food categories. Final release. |
+| FNDDS (Survey) | October 2024 | JSON or CSV | 5,431 staged records | Prepared/survey foods as eaten; one source row lacks required nutrients and is rejected. |
 | Branded Foods | — | — | rejected | Requires a separate quality and licensing review; the adapter refuses it. |
 
 Supported inputs:
@@ -195,7 +196,7 @@ Additional rules:
 - `food_translations` receives exactly one `en` row (`translation_source='usda'`). No `ru`/`uk` rows are invented; machine translation is a later, reviewed step.
 - Category comes from a documented map of the 25 FDC categories to the existing catalog categories; unmapped categories become `Другое` (the original USDA category stays in the staging report).
 - Foundation records are `ingredient`. SR Legacy records in Baked Products, Fast Foods, Mixed Dishes, Restaurant Foods, Prepared Meals or Sweets are `prepared_meal`; all others are `ingredient`.
-- FNDDS (Survey) records are as-consumed dishes, so they are `prepared_meal` with category `Готовые блюда`; the detailed WWEIA category is kept in the staging report and is not forced into the ingredient category map.
+- FNDDS (Survey) records represent foods as consumed, including both single foods and composite dishes, so they are stored as `prepared_meal` for direct diary logging; the detailed WWEIA category is kept in the staging report and is not forced into the ingredient category map.
 - `preparation_state` is derived from explicit words in the description (`raw`, `cooked`, `boiled`, `roasted`, `baked`, `fried`, `grilled`, `steamed`, `canned`, `frozen`, `dried`); absence stays `NULL`.
 - Servings come from `foodPortions` (max five, gram weights must be positive). Numbered household measures come first and the first one is the default; descriptions such as `RACC` and `Quantity not specified` follow. FNDDS "Guideline amount per ..." rows are nutrient guidance, not portions, and are skipped. Numeric FNDDS `modifier` codes are never used as text; `Quantity not specified` becomes a `portion` serving. A food without usable portions gets a single `100 g` serving.
 - `approximate=false` for USDA records: those values are measured/calculated by USDA, not estimated by this project.
@@ -215,7 +216,7 @@ USDA FoodData Central is CC0 1.0: no attribution required, permanent storage, tr
 ### Limitations
 
 - Branded Foods is refused until a separate quality/licensing review; `food_sources.usda.data_types` describes the provider's capability, not import permission.
-- FNDDS is parsed and structurally verified but not imported; its WWEIA categories are kept only in the staging report.
+- USDA source records carry only their original English description. Search can match Latin transliterations, but Russian/Ukrainian translations are not invented; reviewed translations and aliases remain a separate content task.
 - The importer never downloads anything: obtain the archive from the official page and pass a local path.
 - SR Legacy is frozen at its April 2018 release; later changes arrive only through Foundation Foods or the full download.
 - New records get an English translation only. Localization is a separate, reviewed step; machine output must never be marked verified.
@@ -241,10 +242,10 @@ query → normalize → query variants (ru/uk transliteration) → indexed match
 |---|---|
 | `food_id` | canonical food (`ON DELETE CASCADE`) |
 | `language` | translation/alias language or `und` for the canonical name |
-| `term_type` | `canonical`, `translation`, `alias`, `transliteration` |
+| `term_type` | `canonical`, `translation`, `machine`, `alias`, `transliteration` |
 | `term` / `normalized` | display value and its search form |
 
-Rows are rebuilt from `catalog_foods`, `food_translations` and `food_aliases` by imports, the translation workflow and `search reindex`. Only translations with `review_status='approved'` are indexed; pending machine translations stay in `food_translations` but are not searchable until reviewed. Transliterations are stored here, never in `food_aliases`.
+Rows are rebuilt from `catalog_foods`, `food_translations` and `food_aliases` by imports, the translation workflow and `search reindex`. Approved translations receive normal ranking. Pending Russian/Ukrainian machine translations use `machine` terms at a lower rank and remain visibly marked for review. Transliterations are stored here, never in `food_aliases`.
 
 `community_foods.normalized_name` is the same idea for user barcode products: it is written when the product is saved and backfilled by migration `0008`.
 
@@ -340,7 +341,7 @@ python -m tools.catalog_import translations import --input ru-review.json --comm
 Rules enforced by `import_translations`:
 
 - `translation_status='verified'` requires `review_status='approved'`;
-- `machine`/`draft` default to `review_status='pending'` and are not searchable until approved;
+- `machine`/`draft` default to `review_status='pending'`; pending Russian/Ukrainian machine translations are low-ranked and visibly marked, while other pending translations stay out of search until approved;
 - an approved translation is never downgraded by a later machine record;
 - only known `(source, source_id)` foods are accepted;
 - every successful write rebuilds that food's search terms.
@@ -375,7 +376,7 @@ Rules:
 - kcal/100 g must be ≤ 950, each macro ≤ 100 g, sodium ≤ 40 000 mg — impossible results reject the recipe;
 - a recipe is `approximate=true` when its yield quality is `estimated` or any ingredient is approximate;
 - ingredient amounts are grams; `edible_portion` defaults to 1.0 (peeled potato 0.85, carrot 0.85, apple 0.9, etc.);
-- salt and cooking water are not included, so sodium values are lower bounds; butter/oil/salt entries in the Foundation download lack a complete macro profile and were not imported or fabricated.
+- salt and cooking water are not included, so sodium values are lower bounds; Foundation samples missing required macros were rejected rather than fabricated. A separate complete USDA record may still exist for the same food.
 
 ### Pilot
 
@@ -440,7 +441,33 @@ On a disposable PostgreSQL 16.15 database that already held the 60-record Stage 
 
 Energy variant actually used by the 150 pilot records: `1008` for 89, `2048` (Atwater specific) for 52, `2047` (Atwater general) for 9, `1062` (kJ) for 0. The kJ → kcal path is covered by fixtures and unit tests, not by this pilot slice.
 
-The USDA pilot is a verification dataset and is not committed to the repository; regenerate it with the `usda stage` command above.
+The USDA pilot is a verification dataset. The larger November 2026 snapshot is committed as `backend/data/usda_bulk_2026-11.json` (13,588 staged records, 13.9 MB); it was generated from the official bulk archives using the `usda stage` command above.
+
+## Catalog expansion snapshot (November 2026)
+
+The bulk snapshot was built from official Foundation Foods October 2026, SR Legacy April 2018 and FNDDS 2021–2023 (published October 2024) JSON downloads. The offline adapter accepted 364, 7,793 and 5,431 records respectively; it rejected 61 Foundation/FNDDS records with missing required nutrients. The snapshot preserves `source='usda'`, FoodData Central IDs, source URLs, dataset versions, servings, preparation state and per-100-g nutrient provenance. No branded-food records or restricted third-party nutrition data were included.
+
+The 56 project recipes in `backend/data/prepared_meals.json` reference 51 distinct ingredient keys. All 34 USDA ingredient keys absent from `catalog_pilot.json` exist in the validated bulk snapshot; the other 17 are supplied by the pilot catalog. Forty recipe references to the pilot olive-oil key now point to the matching official USDA FoodData Central record (`2710186`), because the pilot row is correctly skipped as an exact-name duplicate. Three recipe names are disambiguated as homemade variants so their ingredient compositions are retained alongside the USDA prepared-food entries with the generic names. Import order is therefore: USDA bulk snapshot → `catalog_pilot.json` → `prepared_meals.json`. Recipe totals continue to be calculated from ingredient composition; no meal calories were guessed.
+
+The normalized snapshot contains 195 repeated English names across different USDA records. The importer detects these exact-name collisions and skips later duplicates rather than combining different values. Re-importing an already loaded snapshot is safe by source ID.
+
+### Reproduce the snapshot
+
+Download the archives from the [official USDA downloads page](https://fdc.nal.usda.gov/download-datasets/) and stage them independently:
+
+```bash
+python -m tools.catalog_import usda stage --input <foundation-json.zip> --dataset-version 2026-10-29 --data-type Foundation --out /tmp/foundation.json
+python -m tools.catalog_import usda stage --input <sr-legacy-json.zip> --dataset-version 2018-04 --data-type "SR Legacy" --out /tmp/sr.json
+python -m tools.catalog_import usda stage --input <fndds-json.zip> --dataset-version 2021-2023-2024-10 --data-type "Survey (FNDDS)" --out /tmp/fndds.json
+```
+
+Merge the records from those three JSON arrays in Foundation → SR Legacy → FNDDS order to recreate `backend/data/usda_bulk_2026-11.json`. For the first production load, dry-run each file, inspect errors and duplicate warnings, then commit in the order listed above. USDA states that FoodData Central is public domain under CC0 1.0, while requesting source attribution; cite “USDA FoodData Central” in product documentation. The dataset is broad rather than exhaustive: Foundation Foods focuses on basic foods and ingredients, SR Legacy is frozen at 2018, and FNDDS reflects foods reported in a U.S. dietary survey. See the [USDA data-type notes](https://fdc.nal.usda.gov/faq/) before treating values as precise product-label nutrition.
+
+### Sources considered for later regional expansion
+
+- The [UK CoFID 2021 workbook](https://www.gov.uk/government/publications/composition-of-foods-integrated-dataset-cofid) contains UK food-composition values and is published on GOV.UK under the Open Government Licence v3.0. It is a promising next source, pending a dedicated Excel adapter, attribution metadata, and a mapping review.
+- Australia’s [AFCD](https://www.foodstandards.gov.au/science-data/food-nutrient-databases/afcd/about-afcd) has 1,588 analyzed/common foods and recipe data, but FSANZ requires attribution and ShareAlike for derivative databases. Do not merge it into this catalog until there is a compatible licensing plan.
+- Open Food Facts is useful for UPC/barcode coverage and powers runtime lookup, but bulk persistence remains blocked by the project’s existing ODbL/ShareAlike review.
 
 ## Verification status
 
@@ -457,7 +484,7 @@ Verified against disposable PostgreSQL 16.15 and 18.6 databases (all migrations 
 - Barcode lookup, confirmation, reload, repeat scan, `409` for another account and immutable diary snapshots are covered on SQLite and PostgreSQL.
 - Language selection for `uk`, `ru`, `en`, `de`, unknown tags, region tags and uppercase tags is covered, and nutrients/identity stay identical across languages.
 - The API serves the combined 210-record catalog with `lang=en/uk/de`, and USDA records appear with English names, correct nutrients and no fabricated translations.
-- The FNDDS October 2024 JSON was staged structurally (5432 foods: 5431 valid, 1 without nutrient data) to verify the survey path; no FNDDS rows were imported.
+- The November 2026 bulk snapshot was generated from official archives (13,588 accepted rows); 195 repeated canonical names remain visible for importer duplicate reporting.
 - `0008_multilingual_search` backfilled 759 terms for the 210-food catalog (canonical 210, translation 330, alias 24, transliteration 195); no food is left without a term, and nutrients/translations are unchanged.
 - `0009_recipe_composition` added ingredient state/edible portion/snapshots and `recipe_details`; 56 prepared meals were committed with 274 ingredient links and 56 calculated profiles, then a repeat import skipped all 56.
 - Real-data searches were verified for `potato`, `POTATO`, `Картофель`, `картофель`, `kartofel`, `kartoshka`, `kartoplia` and `hummus`, across `lang=ru/uk/en/de`; the same canonical id and nutrient values are returned regardless of language.

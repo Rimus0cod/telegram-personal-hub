@@ -682,6 +682,11 @@ def import_records(
                         (row["language"], row["name"], row["review_status"])
                         for row in translations
                     ],
+                    machine_translations=[
+                        (row["language"], row["name"], row["review_status"])
+                        for row in translations
+                        if row.get("translation_status") == "machine"
+                    ],
                     aliases=[
                         (alias["language"], alias["alias"])
                         for alias in record.get("_aliases", [])
@@ -792,9 +797,10 @@ def import_translations(
 ) -> dict[str, Any]:
     """Upsert reviewed translations and rebuild their search terms.
 
-    A machine or draft translation may be stored, but it is not searchable until
-    it is approved.  An already approved translation is never downgraded by a
-    later machine record.
+    Machine or draft translations may be stored without approval. Pending
+    Russian/Ukrainian machine names are indexed at lower rank; other pending
+    machine names stay out of search. An approved translation is never
+    downgraded by a later machine record.
     """
     raw_records = list(records)
     report: dict[str, Any] = {

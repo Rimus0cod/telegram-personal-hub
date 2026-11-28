@@ -9,6 +9,7 @@ from app.models.models import (
     FoodTranslation, NutrientProfile,
 )
 from app.services.food_search import (
+    TERM_TYPES,
     build_search_terms,
     normalize_text,
     query_variants,
@@ -23,6 +24,11 @@ from tools.catalog_import import (
 )
 
 PREFIX = "/api/v1"
+
+
+def test_term_types_fit_the_storage_column():
+    """food_search_terms.term_type is VARCHAR(16); keep the names short."""
+    assert all(len(term_type) <= 16 for term_type in TERM_TYPES)
 
 
 def _item(source_id, name, *, category="Тест", type_="ingredient"):
@@ -351,6 +357,30 @@ def test_machine_translation_stays_out_of_search_until_approved(search_db):
     }], commit=True)
     assert approved["updated"] == 1
     assert _search(search_db, "Kartoffel")["items"][0]["source_id"] == "search:potato"
+
+
+def test_pending_machine_ru_translation_is_searchable_with_pending_status(search_db):
+    _seed(search_db)
+    db = search_db.db
+    chicken = _item("search:chicken", "Chicken breast")
+    db.add(chicken)
+    db.commit()
+    db.refresh(chicken)
+    import_translations(db, [{
+        "source": "test", "source_id": "search:chicken", "language": "ru",
+        "name": "Куриная грудка", "translation_source": "machine",
+        "translation_status": "machine", "review_status": "pending",
+    }], commit=True)
+    db.expire_all()
+
+    hits = _search(search_db, "куриная грудка", lang="ru")["items"]
+    assert hits[0]["source_id"] == "search:chicken"
+    assert hits[0]["review_status"] == "pending"
+    assert hits[0]["translations"]["ru"]["translation_status"] == "machine"
+    assert db.query(FoodSearchTerm).filter_by(
+        food_id=chicken.id, term_type="machine",
+        normalized="куриная грудка",
+    ).count() == 1
 
 
 def test_verified_translation_requires_approved_review_and_no_downgrade(search_db):

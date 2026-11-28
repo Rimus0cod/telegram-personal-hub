@@ -289,6 +289,27 @@ def test_racc_portion_is_not_preferred_as_default():
     assert servings[1]["is_default"] is False
 
 
+def test_tiny_portion_is_skipped_when_it_cannot_be_catalog_default():
+    servings = usda.extract_servings([
+        {
+            "gramWeight": 0.02,
+            "amount": 1,
+            "portionDescription": "1 tablet (1/2 grain)",
+            "measureUnit": {"name": "tablet"},
+        },
+        {
+            "gramWeight": 1.0,
+            "amount": 1,
+            "portionDescription": "1 packet",
+            "measureUnit": {"name": "packet"},
+        },
+    ])
+    assert len(servings) == 1
+    assert servings[0]["unit"] == "packet"
+    assert servings[0]["grams"] == 1.0
+    assert servings[0]["is_default"] is True
+
+
 def test_usda_cli_rejects_staging_json_with_guidance(tmp_path, capsys):
     staging = tmp_path / "staging.json"
     staging.write_text(json.dumps([{"source": "usda", "source_id": "1"}]), encoding="utf-8")
