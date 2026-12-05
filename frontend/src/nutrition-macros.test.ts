@@ -55,28 +55,33 @@ describe('nutrition macro calculator', () => {
       validateNutritionTargets({ calories: 2000, protein: 150, carbs: 200, fat: 67 }),
     ).toBeNull();
     expect(
-      validateNutritionTargets({ calories: 2000.5, protein: 150, carbs: 200, fat: 67 }),
-    ).toContain('калориям');
+      validateNutritionTargets({ calories: 2000.5, protein: 150, carbs: 200, fat: 67 })?.key,
+    ).toBe('nutrition.validation.caloriesInvalid');
     expect(
-      validateNutritionTargets({ calories: 2000, protein: -1, carbs: 200, fat: 67 }),
-    ).toContain('белкам');
+      validateNutritionTargets({ calories: 2000, protein: -1, carbs: 200, fat: 67 })?.key,
+    ).toBe('nutrition.validation.proteinInvalid');
     expect(
-      validateNutritionTargets({ calories: 2000, protein: 150, carbs: 1501, fat: 67 }),
-    ).toContain('углеводам');
+      validateNutritionTargets({ calories: 2000, protein: 150, carbs: 1501, fat: 67 })?.key,
+    ).toBe('nutrition.validation.carbsInvalid');
     expect(
-      validateNutritionTargets({ calories: 2000, protein: 150, carbs: 200, fat: 501 }),
-    ).toContain('жирам');
+      validateNutritionTargets({ calories: 2000, protein: 150, carbs: 200, fat: 501 })?.key,
+    ).toBe('nutrition.validation.fatInvalid');
   });
 
   it('rejects percentages that do not add up to 100', () => {
-    expect(validateMacroPercentages({ protein: 30, carbs: 40, fat: 20 })).toContain('100');
+    const issue = validateMacroPercentages({ protein: 30, carbs: 40, fat: 20 });
+    expect(issue?.key).toBe('nutrition.validation.percentageSum');
+    expect(issue?.params?.total).toBe(90);
     expect(calculateMacroGrams(2000, { protein: 30, carbs: 40, fat: 20 })).toBeNull();
   });
 
   it('rejects percentages outside 0–100 and non-finite values', () => {
-    expect(validateMacroPercentages({ protein: -1, carbs: 51, fat: 50 })).not.toBeNull();
-    expect(validateMacroPercentages({ protein: 101, carbs: 0, fat: -1 })).not.toBeNull();
-    expect(validateMacroPercentages({ protein: Number.NaN, carbs: 50, fat: 50 })).not.toBeNull();
+    expect(validateMacroPercentages({ protein: -1, carbs: 51, fat: 50 })?.key)
+      .toBe('nutrition.validation.percentageInvalid');
+    expect(validateMacroPercentages({ protein: 101, carbs: 0, fat: -1 })?.key)
+      .toBe('nutrition.validation.percentageInvalid');
+    expect(validateMacroPercentages({ protein: Number.NaN, carbs: 50, fat: 50 })?.key)
+      .toBe('nutrition.validation.percentageInvalid');
   });
 
   it('accepts zero grams for a macro', () => {

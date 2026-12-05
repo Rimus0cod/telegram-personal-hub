@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { foodSearchMatches, mergeSearchFoods } from './food-search';
+import { combineSearchResults, foodSearchMatches, mergeSearchFoods } from './food-search';
 import type { CatalogFoodItem } from './food-catalog';
 
 const item = (name: string, kcal = 100, id = ''): CatalogFoodItem => ({
@@ -82,5 +82,66 @@ describe('catalog search', () => {
     const merged = mergeSearchFoods(false, [], [], local);
     expect(merged).toHaveLength(1);
     expect(merged[0].kcal).toBe(85);
+  });
+
+  it('filters personal foods against the query (exact, partial, no match)', () => {
+    const personal = [
+      item('Мой протеиновый батончик', 400, 'personal:1'),
+      item('Мой борщ', 60, 'personal:2'),
+    ];
+    const exact = combineSearchResults(false, [], [], [], personal, 'протеиновый');
+    expect(exact.map((food) => food.name)).toEqual(['Мой протеиновый батончик']);
+
+    const partial = combineSearchResults(false, [], [], [], personal, 'батончик');
+    expect(partial.map((food) => food.name)).toEqual(['Мой протеиновый батончик']);
+
+    const none = combineSearchResults(false, [], [], [], personal, 'шоколад');
+    expect(none).toEqual([]);
+  });
+
+  it('appends only matching personal foods when the server returns results', () => {
+    const server = [item('Борщ с говядиной', 65, 'curated:1')];
+    const personal = [
+      item('Мой протеиновый батончик', 400, 'personal:1'),
+      item('Мой борщ', 60, 'personal:2'),
+    ];
+    const result = combineSearchResults(true, server, [], [], personal, 'борщ');
+    expect(result.map((food) => food.name)).toEqual(['Борщ с говядиной', 'Мой борщ']);
+  });
+
+  it('keeps personal foods available when the server returns nothing or fails', () => {
+    const local = [item('Картофель', 77)];
+    const personal = [item('Мой протеиновый батончик', 400, 'personal:1')];
+    // serverActive=false models both "0 results" and "request failed".
+    const result = combineSearchResults(false, [], [], local, personal, 'протеиновый');
+    expect(result.map((food) => food.name)).toEqual(['Мой протеиновый батончик']);
+  });
+
+  it('keeps Open Food Facts results when the server search is inactive', () => {
+    const remote = [item('Offline food', 90, 'off:1')];
+    const local = [item('Картофель', 77)];
+    const personal = [item('Мой протеиновый батончик', 400, 'personal:1')];
+    const result = combineSearchResults(false, [], remote, local, personal, 'протеиновый');
+    // remote results are provider-matched and stay; non-matching local items drop.
+    expect(result.map((food) => food.name)).toEqual([
+      'Offline food',
+      'Мой протеиновый батончик',
+    ]);
+  });
+
+  it('deduplicates personal foods that share a name with global results', () => {
+    const server = [item('Протеиновый батончик', 380, 'curated:9')];
+    const personal = [item('Протеиновый батончик', 400, 'personal:1')];
+    const result = combineSearchResults(true, server, [], [], personal, 'батончик');
+    expect(result).toHaveLength(1);
+    expect(result[0].id).toBe('curated:9');
+  });
+
+  it('supports the existing multilingual normalization for personal foods', () => {
+    const personal = [item('Картофель', 77, 'personal:3')];
+    expect(combineSearchResults(false, [], [], [], personal, 'картошка').map((food) => food.name))
+      .toEqual(['Картофель']);
+    expect(combineSearchResults(false, [], [], [], personal, 'potato').map((food) => food.name))
+      .toEqual(['Картофель']);
   });
 });

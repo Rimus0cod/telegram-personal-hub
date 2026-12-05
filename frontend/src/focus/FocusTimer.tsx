@@ -4,6 +4,7 @@ import { FOCUS_MODES, isValidDurationMinutes, modeLabel } from './modes';
 import { formatClock, sessionKey, type CompletedSession, type PendingSession } from './timer';
 import { newCompletionKeys, playCompletionSound, readSoundEnabled, writeSoundEnabled } from './sound';
 import type { FocusTimerController } from './useFocusTimer';
+import { useI18n } from '../i18n-provider';
 import './FocusTimer.css';
 
 export interface FocusStats {
@@ -19,30 +20,17 @@ interface FocusTimerProps {
   saving?: boolean;
 }
 
-const finishTimeFormatter = new Intl.DateTimeFormat('ru-RU', {
-  day: '2-digit',
-  month: '2-digit',
-  hour: '2-digit',
-  minute: '2-digit',
-});
-
-function formatFinishedAt(timestamp: number): string {
-  return finishTimeFormatter.format(new Date(timestamp));
-}
-
-function pendingStatus(item: PendingSession): string {
-  if (item.lastErrorKind === 'permanent') return 'Сервер отклонил сессию';
+function pendingStatus(item: PendingSession, t: (source: string, vars?: Record<string, string | number>) => string): string {
+  if (item.lastErrorKind === 'permanent') return t('Сервер отклонил сессию');
   if (item.failedAttempts > 0) {
-    return `Ошибка отправки · попыток: ${item.failedAttempts}`;
+    return t('Ошибка отправки · попыток: {count}', { count: item.failedAttempts });
   }
-  if (item.requiresManualRetry) return 'Ожидает подтверждения';
-  return 'Отправляется…';
+  if (item.requiresManualRetry) return t('Ожидает подтверждения');
+  return t('Отправляется…');
 }
 
 /** Removing an unsaved session is destructive, so it always needs a confirmation. */
-function confirmDiscard(timer: FocusTimerController, session: CompletedSession) {
-  const message =
-    'Удалить несохранённую сессию? Она не будет добавлена в статистику.';
+function confirmDiscard(timer: FocusTimerController, session: CompletedSession, message: string) {
   const telegram = (
     window as unknown as {
       Telegram?: {
@@ -71,7 +59,8 @@ export default function FocusTimer({
   saveError,
   saving = false,
 }: FocusTimerProps) {
-  const primaryLabel = timer.isRunning ? 'Пауза' : timer.isPaused ? 'Продолжить' : 'Старт';
+  const { t, formatDate } = useI18n();
+  const primaryLabel = timer.isRunning ? t('Пауза') : timer.isPaused ? t('Продолжить') : t('Старт');
   const notice = timer.restoreNotice;
   const [durationInput, setDurationInput] = useState(String(timer.durationMinutes));
   const [durationError, setDurationError] = useState<string | null>(null);
@@ -99,16 +88,16 @@ export default function FocusTimer({
 
   function applyDuration() {
     if (timer.isRunning || timer.isPaused) {
-      setDurationError('Сначала завершите или сбросьте текущую сессию.');
+      setDurationError(t('Сначала завершите или сбросьте текущую сессию.'));
       return;
     }
     const minutes = Number(durationInput);
     if (!isValidDurationMinutes(minutes)) {
-      setDurationError('Введите целое число от 1 до 180 минут.');
+      setDurationError(t('Введите целое число от 1 до 180 минут.'));
       return;
     }
     if (!timer.setDuration(minutes)) {
-      setDurationError('Не удалось изменить длительность.');
+      setDurationError(t('Не удалось изменить длительность.'));
       return;
     }
     setDurationError(null);
@@ -129,12 +118,12 @@ export default function FocusTimer({
             className={timer.mode === mode.id ? 'active' : ''}
             onClick={() => timer.setMode(mode.id)}
           >
-            {mode.label}
+            {t(mode.label)}
           </button>
         ))}
       </div>
       <div className="timer-mode">
-        {modeLabel(timer.mode)} · {timer.durationMinutes} мин
+        {t(modeLabel(timer.mode))} · {timer.durationMinutes} {t('мин')}
       </div>
       <div className="timer-clock">{formatClock(timer.remainingSeconds)}</div>
       <div className="timer-controls">
@@ -142,20 +131,20 @@ export default function FocusTimer({
           {timer.isRunning ? <Pause /> : <Play />}
           {primaryLabel}
         </button>
-        <button className="icon timer-reset" onClick={() => timer.reset()} aria-label="Сбросить таймер">
+        <button className="icon timer-reset" onClick={() => timer.reset()} aria-label={t('Сбросить таймер')}>
           <RotateCcw />
         </button>
       </div>
       {timer.status === 'completed' && (
         <p className="timer-complete" role="status">
-          Таймер завершён.
+          {t('Таймер завершён.')}
         </p>
       )}
       <details className="timer-settings">
-        <summary><Settings2 size={15} />Настройки</summary>
+        <summary><Settings2 size={15} />{t('Настройки')}</summary>
         <div className="timer-settings-body">
           <div className="timer-setting-row">
-            <label htmlFor="focus-duration">Длительность</label>
+            <label htmlFor="focus-duration">{t('Длительность')}</label>
             <div className="timer-duration-field">
               <input
                 id="focus-duration"
@@ -178,37 +167,40 @@ export default function FocusTimer({
                     setDurationError(null);
                   }
                 }}
-                aria-label="Своя длительность в минутах"
+                aria-label={t('Своя длительность в минутах')}
               />
-              <span>мин</span>
+              <span>{t('мин')}</span>
             </div>
           </div>
           <small className="timer-recommended">
-            Рекомендуется: {timer.recommendedMinutes} мин
-            {timer.isCustomDuration ? ' · сейчас своя' : ''}
+            {t('Рекомендуется: {minutes} мин', { minutes: timer.recommendedMinutes })}
+            {timer.isCustomDuration ? t(' · сейчас своя') : ''}
           </small>
           {durationError && <span className="error">{durationError}</span>}
           <button className="sound-toggle" onClick={toggleSound} type="button">
             {soundEnabled ? <Volume2 size={16} /> : <VolumeX size={16} />}
-            {soundEnabled ? 'Звук завершения включён' : 'Звук завершения выключен'}
+            {soundEnabled ? t('Звук завершения включён') : t('Звук завершения выключен')}
           </button>
         </div>
       </details>
       {statsError ? (
-        <p className="error">Не удалось загрузить статистику: {statsError}</p>
+        <p className="error">{t('Не удалось загрузить статистику: {error}', { error: statsError })}</p>
       ) : (
         <p className="timer-stats">
-          {stats?.sessions ?? 0} сессий · {stats?.focus_minutes ?? 0} минут
+          {t('{sessions} сессий · {minutes} минут', {
+            sessions: stats?.sessions ?? 0,
+            minutes: stats?.focus_minutes ?? 0,
+          })}
         </p>
       )}
       {notice &&
         (notice.kind === 'error' ? (
           <p className="error">
-            Не удалось восстановить таймер: {notice.message} Запущен новый таймер.
+            {t('Не удалось восстановить таймер. Запущен новый таймер.')}
             <button
               className="icon"
               onClick={() => timer.dismissRestoreNotice()}
-              aria-label="Скрыть уведомление"
+              aria-label={t('Скрыть уведомление')}
             >
               <X />
             </button>
@@ -217,8 +209,8 @@ export default function FocusTimer({
           <div className="notice">
             <span>
               {[
-                notice.timerRestored ? 'Таймер восстановлен.' : null,
-                notice.hadPending ? 'Восстановлена несохранённая сессия.' : null,
+                notice.timerRestored ? t('Таймер восстановлен.') : null,
+                notice.hadPending ? t('Восстановлена несохранённая сессия.') : null,
               ]
                 .filter(Boolean)
                 .join(' ')}
@@ -226,7 +218,7 @@ export default function FocusTimer({
             <button
               className="icon"
               onClick={() => timer.dismissRestoreNotice()}
-              aria-label="Скрыть уведомление"
+              aria-label={t('Скрыть уведомление')}
             >
               <X />
             </button>
@@ -234,59 +226,58 @@ export default function FocusTimer({
         ))}
       {timer.hasSaveError && (
         <p className="error">
-          Не удалось сохранить сессию{saveError ? `: ${saveError}` : '.'} Данные сессии остались в
-          приложении.
+          {saveError
+            ? t('Не удалось сохранить сессию: {error} Данные сессии остались в приложении.', { error: saveError })
+            : t('Не удалось сохранить сессию. Данные сессии остались в приложении.')}
         </p>
       )}
       {timer.hasPending && (
         <div className="pending">
           <p>
             {timer.pendingCount === 1
-              ? 'Завершённая сессия ещё не сохранена.'
-              : `Завершённых сессий без сохранения: ${timer.pendingCount}.`}
+              ? t('Завершённая сессия ещё не сохранена.')
+              : t('Завершённых сессий без сохранения: {count}.', { count: timer.pendingCount })}
           </p>
           {timer.hasUnprotectedPending && (
             <p className="error">
-              Предыдущий запрос мог быть обработан сервером. Повторная отправка может создать
-              дубликат.
+              {t('Предыдущий запрос мог быть обработан сервером. Повторная отправка может создать дубликат.')}
             </p>
           )}
           <ul className="pending-list">
             {timer.pending.map((item) => (
               <li className="pending-item" key={sessionKey(item.session)}>
                 <div>
-                  <b>{modeLabel(item.session.mode)}</b>
-                  <small>{formatFinishedAt(item.session.finishedAt)}</small>
-                  <small>{pendingStatus(item)}</small>
-                  {item.lastError && <small className="error">{item.lastError}</small>}
+                  <b>{t(modeLabel(item.session.mode))}</b>
+                  <small>{formatDate(item.session.finishedAt, { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}</small>
+                  <small>{pendingStatus(item, t)}</small>
                 </div>
                 <div className="pending-actions">
                   <button
                     onClick={() => timer.retryPending(item.session)}
                     disabled={saving}
-                    aria-label={`Повторить сохранение сессии ${modeLabel(item.session.mode)}`}
+                    aria-label={t('Повторить сохранение сессии {mode}', { mode: t(modeLabel(item.session.mode)) })}
                   >
                     <RefreshCw className={saving ? 'spin' : ''} />
-                    Повторить
+                    {t('Повторить')}
                   </button>
                   {item.lastErrorKind === 'permanent' && timer.retryableCount > 0 && (
                     <button
                       onClick={() => timer.retryNextPending(item.session)}
                       disabled={saving}
-                      aria-label="Пропустить сессию и повторить следующую"
+                      aria-label={t('Пропустить сессию и повторить следующую')}
                     >
                       <SkipForward />
-                      Пропустить
+                      {t('Пропустить')}
                     </button>
                   )}
                   <button
                     className="danger"
-                    onClick={() => confirmDiscard(timer, item.session)}
+                    onClick={() => confirmDiscard(timer, item.session, t('Удалить несохранённую сессию? Она не будет добавлена в статистику.'))}
                     disabled={saving}
-                    aria-label={`Удалить несохранённую сессию ${modeLabel(item.session.mode)}`}
+                    aria-label={t('Удалить несохранённую сессию {mode}', { mode: t(modeLabel(item.session.mode)) })}
                   >
                     <Trash2 />
-                    Удалить
+                    {t('Удалить')}
                   </button>
                 </div>
               </li>
@@ -296,7 +287,7 @@ export default function FocusTimer({
             <div className="pending-summary">
               <button onClick={() => timer.retryAllPending()} disabled={saving}>
                 <RefreshCw className={saving ? 'spin' : ''} />
-                Повторить все ({timer.retryableCount})
+                {t('Повторить все ({count})', { count: timer.retryableCount })}
               </button>
             </div>
           )}

@@ -15,9 +15,9 @@ export type CatalogFood = {
   name: string;
   category: string;
   kcal: number;
-  p: number;
-  c: number;
-  f: number;
+  p: number | null;
+  c: number | null;
+  f: number | null;
   id?: string;
   type?: FoodType;
   servingSize?: number;

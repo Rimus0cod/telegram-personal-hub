@@ -5,7 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.api import auth, focus, notes, tasks, weather, nutrition
+from app.api import auth, focus, notes, tasks, weather, nutrition, planner
 from app.core.rate_limit import enforce_rate_limit
 from app.database import SessionLocal
 
@@ -17,7 +17,7 @@ logger = logging.getLogger(__name__)
 # could leave databases at the same revision with different schemas.
 app=FastAPI(title="Telegram Personal Hub API",version="1.0.0",description="Personal tools authenticated with Telegram Mini App initData.")
 app.add_middleware(CORSMiddleware,allow_origins=["http://localhost:5173"],allow_credentials=True,allow_methods=["*"],allow_headers=["*"])
-for module in (auth,weather,notes,tasks,focus,nutrition): app.include_router(module.router,prefix="/api/v1",dependencies=[Depends(enforce_rate_limit)])
+for module in (auth,weather,notes,tasks,focus,nutrition,planner): app.include_router(module.router,prefix="/api/v1",dependencies=[Depends(enforce_rate_limit)])
 @app.get("/health",tags=["health"])
 def health():
     try:

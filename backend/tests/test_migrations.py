@@ -16,7 +16,7 @@ import pytest
 
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
-HEAD = "0010_personal_foods"
+HEAD = "0013_daily_planner"
 LEGACY_REVISION = "0002_add_last_city"
 
 
@@ -834,12 +834,30 @@ _EXPECTED_SCHEMA = {
             "completed": ("BOOLEAN", False, None),
             "priority": ("VARCHAR(10)", False, None),
             "due_date": ("DATETIME", True, None),
+            "scheduled_date": ("VARCHAR(10)", True, None),
+            "scheduled_time": ("VARCHAR(5)", True, None),
+            "tags": ("JSON", True, None),
             "created_at": ("DATETIME", False, None),
             "updated_at": ("DATETIME", False, None),
         },
         "indexes": {
             "ix_tasks_user_id": (("user_id",), False),
             "ix_tasks_user_completed": (("user_id", "completed"), False),
+            "ix_tasks_scheduled_date": (("scheduled_date",), False),
+        },
+    },
+    "daily_journals": {
+        "columns": {
+            "id": ("INTEGER", False, None),
+            "user_id": ("INTEGER", False, None),
+            "day": ("VARCHAR(10)", False, None),
+            "content": ("TEXT", False, None),
+            "created_at": ("DATETIME", False, None),
+            "updated_at": ("DATETIME", False, None),
+        },
+        "indexes": {
+            "ix_daily_journals_user_id": (("user_id",), False),
+            "uq_daily_journals_user_day": (("user_id", "day"), True),
         },
     },
     "focus_sessions": {
@@ -867,16 +885,16 @@ _EXPECTED_SCHEMA = {
             "meal_type": ("VARCHAR(16)", False, None),
             "name": ("VARCHAR(160)", False, None),
             "calories": ("INTEGER", False, None),
-            "protein": ("DOUBLE", False, None),
-            "carbs": ("DOUBLE", False, None),
-            "fat": ("DOUBLE", False, None),
+            "protein": ("DOUBLE", True, None),
+            "carbs": ("DOUBLE", True, None),
+            "fat": ("DOUBLE", True, None),
             "ingredients": ("TEXT", False, None),
             "serving_grams": ("INTEGER", False, "100"),
             "base_serving_grams": ("INTEGER", False, "100"),
             "base_calories": ("DOUBLE", False, "0"),
-            "base_protein": ("DOUBLE", False, "0"),
-            "base_carbs": ("DOUBLE", False, "0"),
-            "base_fat": ("DOUBLE", False, "0"),
+            "base_protein": ("DOUBLE", True, None),
+            "base_carbs": ("DOUBLE", True, None),
+            "base_fat": ("DOUBLE", True, None),
             "created_at": ("DATETIME", False, None),
         },
         "indexes": {
@@ -965,9 +983,9 @@ _EXPECTED_SCHEMA = {
             "normalized_name": ("VARCHAR(200)", True, None),
             "brand": ("VARCHAR(120)", False, None),
             "kcal": ("DOUBLE", False, None),
-            "protein": ("DOUBLE", False, None),
-            "carbs": ("DOUBLE", False, None),
-            "fat": ("DOUBLE", False, None),
+            "protein": ("DOUBLE", True, None),
+            "carbs": ("DOUBLE", True, None),
+            "fat": ("DOUBLE", True, None),
             "serving_size": ("DOUBLE", False, None),
             "serving_unit": ("VARCHAR(8)", False, None),
             "created_at": ("DATETIME", False, None),
@@ -1351,6 +1369,177 @@ VALUES
 
 
 # ---------------------------------------------------------------------------
+# Stage 7.0.2a - SQLite NOT NULL -> nullable rebuilds (0011, 0012)
+# ---------------------------------------------------------------------------
+
+
+def _notnull_flags(path, table):
+    return {row[1]: row[3] for row in _query(path, f"PRAGMA table_info({table})")}
+
+
+def test_sqlite_0011_makes_legacy_personal_food_macros_nullable(tmp_path):
+    database = tmp_path / "pf-nullable.db"
+    _assert_ok(_run_alembic(_sqlite_url(database), "upgrade", "0010_personal_foods"))
+
+    # Simulate the table exactly as 0010 creates it on a pre-PersonalFood
+    # database: macros are NOT NULL, indexes already exist.
+    _execute_script(database, """
+DROP TABLE personal_foods;
+CREATE TABLE personal_foods (
+    id INTEGER NOT NULL PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    barcode VARCHAR(14),
+    barcode_prefix VARCHAR(7),
+    name VARCHAR(200) NOT NULL,
+    normalized_name VARCHAR(200),
+    brand VARCHAR(120) NOT NULL,
+    kcal FLOAT NOT NULL,
+    protein FLOAT NOT NULL,
+    carbs FLOAT NOT NULL,
+    fat FLOAT NOT NULL,
+    serving_size FLOAT NOT NULL,
+    serving_unit VARCHAR(8) NOT NULL,
+    created_at DATETIME NOT NULL,
+    updated_at DATETIME NOT NULL,
+    FOREIGN KEY(user_id) REFERENCES users (id) ON DELETE CASCADE
+);
+CREATE INDEX ix_personal_foods_user_id ON personal_foods (user_id);
+CREATE UNIQUE INDEX uq_personal_foods_user_barcode ON personal_foods (user_id, barcode);
+CREATE INDEX ix_personal_foods_user_name ON personal_foods (user_id, name);
+CREATE INDEX ix_personal_foods_normalized ON personal_foods (normalized_name);
+INSERT INTO users (id, telegram_id, first_name, created_at)
+VALUES (1, 901, 'Legacy', '2026-01-01 00:00:00');
+INSERT INTO personal_foods
+    (id, user_id, barcode, name, brand, kcal, protein, carbs, fat,
+     serving_size, serving_unit, created_at, updated_at)
+VALUES (1, 1, '12345678', 'Legacy product', '', 250, 10, 20, 5, 100, 'g',
+        '2026-01-01 00:00:00', '2026-01-01 00:00:00');
+""")
+
+    _assert_ok(_run_alembic(_sqlite_url(database), "upgrade", "head"))
+    assert _version(database) == HEAD
+
+    flags = _notnull_flags(database, "personal_foods")
+    for name in ("protein", "carbs", "fat"):
+        assert flags[name] == 0, name
+    assert flags["kcal"] == 1 and flags["name"] == 1
+
+    assert _query(
+        database, "SELECT kcal, protein, carbs, fat FROM personal_foods WHERE id = 1"
+    ) == [(250, 10, 20, 5)]
+    assert {
+        "ix_personal_foods_user_id", "uq_personal_foods_user_barcode",
+        "ix_personal_foods_user_name", "ix_personal_foods_normalized",
+    } <= _indexes(database)
+
+    _execute_script(database, """
+INSERT INTO personal_foods
+    (user_id, barcode, name, brand, kcal, protein, carbs, fat,
+     serving_size, serving_unit, created_at, updated_at)
+VALUES (1, '87654321', 'Null macros', '', 120, NULL, NULL, NULL, 100, 'g',
+        '2026-01-01 00:00:00', '2026-01-01 00:00:00');
+""")
+    assert _query(
+        database, "SELECT protein, carbs, fat FROM personal_foods WHERE barcode = '87654321'"
+    ) == [(None, None, None)]
+
+def test_sqlite_0013_adds_planner_without_changing_existing_tasks(tmp_path):
+    database = tmp_path / "daily-planner.db"
+    _execute_script(database, _CORE_LEGACY_SQL + """
+INSERT INTO tasks (id, user_id, title, description, completed, priority,
+                   due_date, created_at, updated_at)
+VALUES (1, 1, 'Legacy task', 'Keep me', 0, 'high', NULL,
+        '2026-01-01 00:00:00', '2026-01-01 00:00:00');
+""")
+
+    _upgrade(database)
+
+    assert _version(database) == HEAD
+    row = _query(database, "SELECT title, description, completed, priority, "
+                          "scheduled_date, scheduled_time, tags FROM tasks WHERE id=1")[0]
+    assert row[:6] == ("Legacy task", "Keep me", 0, "high", None, None)
+    assert row[6] is None
+    assert "daily_journals" in _tables(database)
+
+
+
+def test_sqlite_0012_makes_diary_macros_nullable_and_keeps_rows(tmp_path):
+    database = tmp_path / "meal-nullable.db"
+    _assert_ok(_run_alembic(_sqlite_url(database), "upgrade", "0011_personal_food_nulls"))
+
+    # Simulate a legacy diary with NOT NULL macro snapshots.
+    _execute_script(database, """
+DROP TABLE meal_entries;
+CREATE TABLE meal_entries (
+    id INTEGER NOT NULL PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    day VARCHAR(10) NOT NULL,
+    meal_type VARCHAR(16) NOT NULL,
+    name VARCHAR(160) NOT NULL,
+    calories INTEGER NOT NULL,
+    protein FLOAT NOT NULL,
+    carbs FLOAT NOT NULL,
+    fat FLOAT NOT NULL,
+    ingredients TEXT NOT NULL,
+    serving_grams INTEGER NOT NULL DEFAULT 100,
+    base_serving_grams INTEGER NOT NULL DEFAULT 100,
+    base_calories FLOAT NOT NULL DEFAULT 0,
+    base_protein FLOAT NOT NULL DEFAULT 0,
+    base_carbs FLOAT NOT NULL DEFAULT 0,
+    base_fat FLOAT NOT NULL DEFAULT 0,
+    created_at DATETIME NOT NULL,
+    FOREIGN KEY(user_id) REFERENCES users (id) ON DELETE CASCADE
+);
+CREATE INDEX ix_meal_entries_day ON meal_entries (day);
+CREATE INDEX ix_meal_entries_user_id ON meal_entries (user_id);
+CREATE INDEX ix_meals_user_day ON meal_entries (user_id, day);
+INSERT INTO users (id, telegram_id, first_name, created_at)
+VALUES (1, 902, 'Legacy', '2026-01-01 00:00:00');
+INSERT INTO meal_entries
+    (id, user_id, day, meal_type, name, calories, protein, carbs, fat,
+     ingredients, serving_grams, base_serving_grams, base_calories,
+     base_protein, base_carbs, base_fat, created_at)
+VALUES (1, 1, '2026-01-01', 'lunch', 'Existing meal', 400, 30, 40, 12, '',
+        100, 100, 400, 30, 40, 12, '2026-01-01 00:00:00');
+""")
+
+    _assert_ok(_run_alembic(_sqlite_url(database), "upgrade", "head"))
+    assert _version(database) == HEAD
+
+    flags = _notnull_flags(database, "meal_entries")
+    for name in ("protein", "carbs", "fat", "base_protein", "base_carbs", "base_fat"):
+        assert flags[name] == 0, name
+    assert flags["calories"] == 1
+
+    # A lingering server default would turn an explicit NULL back into 0.
+    info = {row[1]: row for row in _query(database, "PRAGMA table_info(meal_entries)")}
+    for name in ("base_protein", "base_carbs", "base_fat"):
+        assert info[name][4] is None, name
+
+    assert _query(
+        database,
+        "SELECT calories, protein, carbs, fat, base_protein, base_carbs, base_fat "
+        "FROM meal_entries WHERE id = 1",
+    ) == [(400, 30, 40, 12, 30, 40, 12)]
+    assert {
+        "ix_meal_entries_day", "ix_meal_entries_user_id", "ix_meals_user_day",
+    } <= _indexes(database)
+
+    _execute_script(database, """
+INSERT INTO meal_entries
+    (user_id, day, meal_type, name, calories, protein, carbs, fat, ingredients,
+     serving_grams, base_serving_grams, base_calories, base_protein,
+     base_carbs, base_fat, created_at)
+VALUES (1, '2026-01-02', 'snack', 'Unknown macros', 120, NULL, NULL, NULL, '',
+        100, 100, 120, NULL, NULL, NULL, '2026-01-02 00:00:00');
+""")
+    assert _query(
+        database,
+        "SELECT protein, carbs, fat FROM meal_entries WHERE name = 'Unknown macros'",
+    ) == [(None, None, None)]
+
+
+# ---------------------------------------------------------------------------
 # PostgreSQL verification (gated by TEST_POSTGRES_URL)
 #
 # These tests use one disposable database and create a uniquely named schema
@@ -1647,12 +1836,30 @@ _PG_EXPECTED_SCHEMA = {
             "completed": ("BOOLEAN", False, None),
             "priority": ("VARCHAR(10)", False, None),
             "due_date": ("TIMESTAMP WITH TIME ZONE", True, None),
+            "scheduled_date": ("VARCHAR(10)", True, None),
+            "scheduled_time": ("VARCHAR(5)", True, None),
+            "tags": ("JSON", True, None),
             "created_at": ("TIMESTAMP WITH TIME ZONE", False, None),
             "updated_at": ("TIMESTAMP WITH TIME ZONE", False, None),
         },
         "indexes": {
             "ix_tasks_user_id": (("user_id",), False),
             "ix_tasks_user_completed": (("user_id", "completed"), False),
+            "ix_tasks_scheduled_date": (("scheduled_date",), False),
+        },
+    },
+    "daily_journals": {
+        "columns": {
+            "id": ("INTEGER", False, "<sequence>"),
+            "user_id": ("INTEGER", False, None),
+            "day": ("VARCHAR(10)", False, None),
+            "content": ("TEXT", False, None),
+            "created_at": ("TIMESTAMP WITH TIME ZONE", False, None),
+            "updated_at": ("TIMESTAMP WITH TIME ZONE", False, None),
+        },
+        "indexes": {
+            "ix_daily_journals_user_id": (("user_id",), False),
+            "uq_daily_journals_user_day": (("user_id", "day"), True),
         },
     },
     "focus_sessions": {
@@ -1680,16 +1887,16 @@ _PG_EXPECTED_SCHEMA = {
             "meal_type": ("VARCHAR(16)", False, None),
             "name": ("VARCHAR(160)", False, None),
             "calories": ("INTEGER", False, None),
-            "protein": ("DOUBLE PRECISION", False, None),
-            "carbs": ("DOUBLE PRECISION", False, None),
-            "fat": ("DOUBLE PRECISION", False, None),
+            "protein": ("DOUBLE PRECISION", True, None),
+            "carbs": ("DOUBLE PRECISION", True, None),
+            "fat": ("DOUBLE PRECISION", True, None),
             "ingredients": ("TEXT", False, None),
             "serving_grams": ("INTEGER", False, "100"),
             "base_serving_grams": ("INTEGER", False, "100"),
             "base_calories": ("DOUBLE PRECISION", False, "0"),
-            "base_protein": ("DOUBLE PRECISION", False, "0"),
-            "base_carbs": ("DOUBLE PRECISION", False, "0"),
-            "base_fat": ("DOUBLE PRECISION", False, "0"),
+            "base_protein": ("DOUBLE PRECISION", True, None),
+            "base_carbs": ("DOUBLE PRECISION", True, None),
+            "base_fat": ("DOUBLE PRECISION", True, None),
             "created_at": ("TIMESTAMP WITH TIME ZONE", False, None),
         },
         "indexes": {
@@ -1778,9 +1985,9 @@ _PG_EXPECTED_SCHEMA = {
             "normalized_name": ("VARCHAR(200)", True, None),
             "brand": ("VARCHAR(120)", False, None),
             "kcal": ("DOUBLE PRECISION", False, None),
-            "protein": ("DOUBLE PRECISION", False, None),
-            "carbs": ("DOUBLE PRECISION", False, None),
-            "fat": ("DOUBLE PRECISION", False, None),
+            "protein": ("DOUBLE PRECISION", True, None),
+            "carbs": ("DOUBLE PRECISION", True, None),
+            "fat": ("DOUBLE PRECISION", True, None),
             "serving_size": ("DOUBLE PRECISION", False, None),
             "serving_unit": ("VARCHAR(8)", False, None),
             "created_at": ("TIMESTAMP WITH TIME ZONE", False, None),

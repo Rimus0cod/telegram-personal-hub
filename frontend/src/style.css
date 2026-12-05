@@ -208,6 +208,9 @@ header {
   font-size: 11px;
   font-weight: 700;
 }
+.language-switch { display: flex; gap: 4px; margin-top: 4px; }
+.profile-popover .language-switch button { margin-top: 0; justify-self: auto; flex: 1; padding: 5px 6px; }
+.profile-popover .language-switch button.active { background: var(--accent-strong); color: #fff; }
 
 /* Home */
 .home-weather {

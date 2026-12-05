@@ -1,4 +1,5 @@
 import { useEffect, useId, useState, type FormEvent } from 'react';
+import { useI18n } from './i18n-provider';
 import './dialog.css';
 
 interface PromptDialogProps {
@@ -28,8 +29,8 @@ export default function PromptDialog({
   label,
   initialValue = '',
   inputType = 'text',
-  confirmLabel = 'Сохранить',
-  busyLabel = 'Сохраняем…',
+  confirmLabel = '',
+  busyLabel = '',
   busy = false,
   error,
   validate,
@@ -38,6 +39,7 @@ export default function PromptDialog({
 }: PromptDialogProps) {
   const [value, setValue] = useState(initialValue);
   const [localError, setLocalError] = useState<string | null>(null);
+  const { t } = useI18n();
   const inputId = useId();
   const titleId = useId();
 
@@ -64,7 +66,7 @@ export default function PromptDialog({
     if (busy) return;
     const trimmed = value.trim();
     if (!trimmed) {
-      setLocalError('Заполните поле.');
+      setLocalError(t('Заполните поле.'));
       return;
     }
     const validation = validate?.(trimmed) ?? null;
@@ -118,10 +120,10 @@ export default function PromptDialog({
               onClick={onCancel}
               disabled={busy}
             >
-              Отмена
+              {t('Отмена')}
             </button>
             <button type="submit" disabled={busy || !value.trim()}>
-              {busy ? busyLabel : confirmLabel}
+              {busy ? (busyLabel || t('Сохраняем…')) : (confirmLabel || t('Сохранить'))}
             </button>
           </div>
         </form>

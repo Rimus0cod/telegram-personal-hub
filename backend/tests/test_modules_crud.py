@@ -136,6 +136,49 @@ def test_tasks_crud_filters_and_missing_ids(api):
     assert api.client.delete(f"{PREFIX}/tasks/{task['id']}").status_code == 404
 
 
+def test_planner_tasks_keep_schedule_tags_and_allow_inbox(api):
+    created = api.client.post(f"{PREFIX}/tasks", json={
+        "title": "Gym", "scheduled_date": "2026-12-08", "scheduled_time": "18:30",
+        "tags": [" health ", "#personal", "health"],
+    })
+    assert created.status_code == 201, created.text
+    task = created.json()
+    assert (task["scheduled_date"], task["scheduled_time"], task["tags"]) == (
+        "2026-12-08", "18:30", ["health", "personal"]
+    )
+    patched = api.client.patch(f"{PREFIX}/tasks/{task['id']}", json={
+        "scheduled_date": None, "scheduled_time": None, "tags": ["move"],
+    })
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["scheduled_date"] is None
+    assert patched.json()["tags"] == ["move"]
+
+    for body in (
+        {"title": "bad date", "scheduled_date": "2026-02-31"},
+        {"title": "bad time", "scheduled_time": "25:00"},
+        {"title": "too many", "tags": [str(i) for i in range(13)]},
+    ):
+        assert api.client.post(f"{PREFIX}/tasks", json=body).status_code == 422
+
+
+def test_daily_journal_is_upserted_by_date_and_private(api):
+    path = f"{PREFIX}/planner/days/2026-12-08"
+    assert api.client.get(path).json()["content"] == ""
+    saved = api.client.put(path, json={"content": "## Gym\\n\\n- Bench press"})
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["content"] == "## Gym\\n\\n- Bench press"
+    updated = api.client.put(path, json={"content": "Updated"})
+    assert updated.status_code == 200
+    assert updated.json()["content"] == "Updated"
+    assert api.client.put(path, json={"content": "x" * 20001}).status_code == 422
+
+    _switch(api, api.user2)
+    assert api.client.get(path).json()["content"] == ""
+    assert api.client.put(path, json={"content": "private"}).status_code == 200
+    _switch(api, api.user1)
+    assert api.client.get(path).json()["content"] == "Updated"
+
+
 def test_tasks_validation_and_patch_semantics(api):
     for body in (
         {},

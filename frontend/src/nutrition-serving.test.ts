@@ -44,4 +44,14 @@ describe('nutrition serving recalculation', () => {
     expect(scaleFoodNutrition(chicken, 0)).toEqual(scaleFoodNutrition(chicken, 100));
     expect(scaleFoodNutrition(chicken, Number.NaN)).toEqual(scaleFoodNutrition(chicken, 100));
   });
+
+  it('preserves null macros instead of turning them into zero', () => {
+    const unknown = { kcal: 120, p: null, c: null, f: null };
+    expect(scaleFoodNutrition(unknown, 100)).toEqual({
+      calories: 120,
+      protein: null,
+      carbs: null,
+      fat: null,
+    });
+  });
 });

@@ -43,6 +43,21 @@ class Task(Base):
     completed: Mapped[bool] = mapped_column(Boolean, default=False)
     priority: Mapped[str] = mapped_column(String(10), default="medium")
     due_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    scheduled_date: Mapped[str | None] = mapped_column(String(10), index=True)
+    scheduled_time: Mapped[str | None] = mapped_column(String(5))
+    tags: Mapped[list | None] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
+
+class DailyJournal(Base):
+    __tablename__ = "daily_journals"
+    __table_args__ = (
+        Index("uq_daily_journals_user_day", "user_id", "day", unique=True),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    day: Mapped[str] = mapped_column(String(10))
+    content: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
 
@@ -71,16 +86,18 @@ class MealEntry(Base):
     meal_type: Mapped[str] = mapped_column(String(16), default="other")
     name: Mapped[str] = mapped_column(String(160))
     calories: Mapped[int] = mapped_column(Integer)
-    protein: Mapped[float] = mapped_column(Double, default=0)
-    carbs: Mapped[float] = mapped_column(Double, default=0)
-    fat: Mapped[float] = mapped_column(Double, default=0)
+    # Macro snapshots are nullable: NULL = unknown, 0 = a known zero. New diary
+    # entries created from a product/recipe with an unknown macro keep NULL.
+    protein: Mapped[float | None] = mapped_column(Double)
+    carbs: Mapped[float | None] = mapped_column(Double)
+    fat: Mapped[float | None] = mapped_column(Double)
     ingredients: Mapped[str] = mapped_column(Text, default="")
     serving_grams: Mapped[int] = mapped_column(Integer, default=100, server_default=text("100"))
     base_serving_grams: Mapped[int] = mapped_column(Integer, default=100, server_default=text("100"))
     base_calories: Mapped[float] = mapped_column(Double, default=0, server_default=text("0"))
-    base_protein: Mapped[float] = mapped_column(Double, default=0, server_default=text("0"))
-    base_carbs: Mapped[float] = mapped_column(Double, default=0, server_default=text("0"))
-    base_fat: Mapped[float] = mapped_column(Double, default=0, server_default=text("0"))
+    base_protein: Mapped[float | None] = mapped_column(Double)
+    base_carbs: Mapped[float | None] = mapped_column(Double)
+    base_fat: Mapped[float | None] = mapped_column(Double)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 class SavedRecipe(Base):
@@ -137,9 +154,11 @@ class PersonalFood(Base):
     normalized_name: Mapped[str | None] = mapped_column(String(200))
     brand: Mapped[str] = mapped_column(String(120), default="")
     kcal: Mapped[float] = mapped_column(Double, default=0)
-    protein: Mapped[float] = mapped_column(Double, default=0)
-    carbs: Mapped[float] = mapped_column(Double, default=0)
-    fat: Mapped[float] = mapped_column(Double, default=0)
+    # Protein, carbs and fat are optional: an empty field means "unknown" and is
+    # stored as NULL, never silently converted to zero. kcal is required.
+    protein: Mapped[float | None] = mapped_column(Double)
+    carbs: Mapped[float | None] = mapped_column(Double)
+    fat: Mapped[float | None] = mapped_column(Double)
     serving_size: Mapped[float] = mapped_column(Double, default=100)
     serving_unit: Mapped[str] = mapped_column(String(8), default="g")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)

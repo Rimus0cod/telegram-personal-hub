@@ -26,6 +26,33 @@ export function mergeSearchFoods(
   );
 }
 
+/**
+ * Combine server, remote and local results with personal foods.
+ *
+ * Personal foods are private and never appear in the server index, so they must
+ * always be matched against the query independently of whether the server
+ * returned any global results. Global results keep their server ranking; personal
+ * foods are appended after them.
+ */
+export function combineSearchResults(
+  serverActive: boolean,
+  serverFoods: CatalogFoodItem[],
+  remoteFoods: CatalogFoodItem[],
+  localFoods: CatalogFoodItem[],
+  personalFoods: CatalogFoodItem[],
+  query: string,
+): CatalogFoodItem[] {
+  const matches = (food: CatalogFoodItem) =>
+    foodSearchMatches(food.name, food.category, query, food.searchTerms);
+  const personalMatches = personalFoods.filter(matches);
+  // serverFoods and remoteFoods are already query-matched by their providers;
+  // only the local catalog needs explicit filtering when the server is inactive.
+  const base = serverActive
+    ? [...serverFoods, ...remoteFoods]
+    : [...remoteFoods, ...localFoods.filter(matches)];
+  return dedupeSearchFoods([...base, ...personalMatches]);
+}
+
 const translations: [string, string[]][] = [
  ['мандарин', ['mandarin', 'mandarins', 'tangerine', 'tangerines', 'clementine', 'clementines', 'мандарины', 'мандарини']],
  ['яблоко', ['apple', 'apples', 'яблуко', 'яблука']], ['банан', ['banana', 'bananas', 'банан', 'банани']],

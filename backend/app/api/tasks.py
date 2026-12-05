@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+import re
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
@@ -10,11 +11,57 @@ router=APIRouter(prefix="/tasks",tags=["tasks"])
 class TaskInput(BaseModel):
     title:str=Field(min_length=1,max_length=200); description:str=Field(default="",max_length=10000)
     completed:bool=False; priority:str="medium"; due_date:datetime|None=None
-    def validate_priority(self):
-        if self.priority not in {"low","medium","high"}: raise ValueError("priority must be low, medium, or high")
+    scheduled_date:str|None=Field(default=None,max_length=10); scheduled_time:str|None=Field(default=None,max_length=5)
+    tags:list[str]=Field(default_factory=list,max_length=12)
+
+    @field_validator("scheduled_date")
+    @classmethod
+    def validate_scheduled_date(cls, value):
+        if value is not None:
+            try: datetime.strptime(value, "%Y-%m-%d")
+            except ValueError: raise ValueError("scheduled_date must be YYYY-MM-DD") from None
+        return value
+
+    @field_validator("scheduled_time")
+    @classmethod
+    def validate_scheduled_time(cls, value):
+        if value is not None and not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", value):
+            raise ValueError("scheduled_time must be HH:MM")
+        return value
+
+    @field_validator("tags")
+    @classmethod
+    def clean_tags(cls, tags):
+        cleaned = list(dict.fromkeys(tag.strip().lstrip("#") for tag in tags if tag.strip().lstrip("#")))
+        if any(len(tag) > 32 for tag in cleaned): raise ValueError("tags must be at most 32 characters")
+        return cleaned
 class TaskPatch(BaseModel):
     title:str|None=Field(default=None,min_length=1,max_length=200); description:str|None=Field(default=None,max_length=10000)
     completed:bool|None=None; priority:str|None=None; due_date:datetime|None=None
+    scheduled_date:str|None=None; scheduled_time:str|None=None; tags:list[str]|None=None
+
+    @field_validator("scheduled_date")
+    @classmethod
+    def validate_scheduled_date(cls, value):
+        if value is not None:
+            try: datetime.strptime(value, "%Y-%m-%d")
+            except ValueError: raise ValueError("scheduled_date must be YYYY-MM-DD") from None
+        return value
+
+    @field_validator("scheduled_time")
+    @classmethod
+    def validate_scheduled_time(cls, value):
+        if value is not None and not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", value):
+            raise ValueError("scheduled_time must be HH:MM")
+        return value
+
+    @field_validator("tags")
+    @classmethod
+    def clean_tags(cls, tags):
+        if tags is None: return None
+        cleaned = list(dict.fromkeys(tag.strip().lstrip("#") for tag in tags if tag.strip().lstrip("#")))
+        if len(cleaned) > 12 or any(len(tag) > 32 for tag in cleaned): raise ValueError("invalid tags")
+        return cleaned
 
     @field_validator("title", "description", "completed", "priority", mode="before")
     @classmethod
@@ -24,7 +71,7 @@ class TaskPatch(BaseModel):
         if value is None:
             raise ValueError("field cannot be null")
         return value
-def output(t): return {"id":t.id,"title":t.title,"description":t.description,"completed":t.completed,"priority":t.priority,"due_date":t.due_date,"created_at":t.created_at,"updated_at":t.updated_at}
+def output(t): return {"id":t.id,"title":t.title,"description":t.description,"completed":t.completed,"priority":t.priority,"due_date":t.due_date,"scheduled_date":t.scheduled_date,"scheduled_time":t.scheduled_time,"tags":t.tags or [],"created_at":t.created_at,"updated_at":t.updated_at}
 @router.get("")
 def list_tasks(status:str=Query("all",pattern="^(all|active|completed)$"),sort:str=Query("created",pattern="^(created|due)$"),db:Session=Depends(get_db),user:User=Depends(current_user)):
     q=db.query(Task).filter(Task.user_id==user.id)

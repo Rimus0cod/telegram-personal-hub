@@ -88,6 +88,26 @@ FatSecret is preview-only: its terms allow indefinite storage only for identifie
 - Diary entries are immutable nutritional snapshots, scoped to the user.
 - External provider failure never deletes existing community or curated products.
 
+## Personal foods
+
+A user can save a scanned product whose macros are missing, or create a product
+from scratch, without writing to the shared catalog. These rows live in
+`personal_foods` and are scoped to the owning `user_id`.
+
+- Endpoints: `GET/POST /nutrition/personal-foods`, `PATCH/DELETE /nutrition/personal-foods/{id}`.
+- `kcal` is required; `protein`, `carbs` and `fat` are nullable. An empty field
+  means **unknown (NULL)**, never zero. An explicit `0` is a valid, known value
+  and is stored as `0`.
+- Personal foods are never part of the global search index, never returned by
+  the shared `/catalog-items` or `/catalog/search`, and never visible to another
+  account. `/nutrition/catalog/{barcode}` resolves the caller's own personal
+  entry first, then falls back to the shared catalogs and Open Food Facts.
+- Saving a barcode already owned by the user updates that row (no duplicate);
+  the same barcode may exist independently for other users.
+- Adding a personal food to the diary copies the per-100 g values into the meal
+  at that moment; editing the personal food later never rewrites the saved meal
+  (diary entries are immutable snapshots).
+
 ## Import workflow
 
 ```text

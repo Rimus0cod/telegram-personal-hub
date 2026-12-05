@@ -38,19 +38,21 @@ class PersonalFoodInput(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     brand: str = Field(default="", max_length=120)
     barcode: str | None = Field(default=None, pattern=r"^\d{8,14}$")
-    kcal: float = Field(ge=0, le=1000)
-    protein: float = Field(default=0, ge=0, le=100)
-    carbs: float = Field(default=0, ge=0, le=100)
-    fat: float = Field(default=0, ge=0, le=100)
+    # kcal is required (the diary always needs a calorie value). The optional
+    # macros are NULL when unknown; an explicit 0 is a valid, known value.
+    kcal: float = Field(ge=0, le=1000, allow_inf_nan=False)
+    protein: float | None = Field(default=None, ge=0, le=100, allow_inf_nan=False)
+    carbs: float | None = Field(default=None, ge=0, le=100, allow_inf_nan=False)
+    fat: float | None = Field(default=None, ge=0, le=100, allow_inf_nan=False)
 
 
 class PersonalFoodUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=200)
     brand: str | None = Field(default=None, max_length=120)
-    kcal: float | None = Field(default=None, ge=0, le=1000)
-    protein: float | None = Field(default=None, ge=0, le=100)
-    carbs: float | None = Field(default=None, ge=0, le=100)
-    fat: float | None = Field(default=None, ge=0, le=100)
+    kcal: float | None = Field(default=None, ge=0, le=1000, allow_inf_nan=False)
+    protein: float | None = Field(default=None, ge=0, le=100, allow_inf_nan=False)
+    carbs: float | None = Field(default=None, ge=0, le=100, allow_inf_nan=False)
+    fat: float | None = Field(default=None, ge=0, le=100, allow_inf_nan=False)
 
 
 def catalog_food(row: CommunityFood):
@@ -476,12 +478,22 @@ def update_personal_food(personal_food_id: int, payload: PersonalFoodUpdate,
     if row is None:
         raise HTTPException(404, "Personal food not found")
     data = payload.model_dump(exclude_unset=True)
-    if data.get("name") is not None:
-        data["name"] = data["name"].strip()
-        data["normalized_name"] = normalize_text(data["name"])[:200]
-    for key, value in data.items():
-        if value is not None:
-            setattr(row, key, value)
+    if "name" in data:
+        name = (data["name"] or "").strip()
+        if not name:
+            raise HTTPException(422, "name must not be empty")
+        row.name = name
+        row.normalized_name = normalize_text(name)[:200]
+    if "brand" in data:
+        row.brand = data["brand"] or ""
+    if "kcal" in data:
+        if data["kcal"] is None:
+            raise HTTPException(422, "kcal must be a number")
+        row.kcal = data["kcal"]
+    # protein/carbs/fat may be cleared back to NULL (unknown) or set to a number.
+    for field in ("protein", "carbs", "fat"):
+        if field in data:
+            setattr(row, field, data[field])
     db.commit()
     db.refresh(row)
     return serialize_personal_food(row)
@@ -517,9 +529,11 @@ class MealInput(BaseModel):
     meal_type: str = Field(pattern="^(breakfast|lunch|dinner|snack)$")
     name: str = Field(min_length=1, max_length=160)
     calories: int = Field(ge=0, le=20000)
-    protein: float = Field(default=0, ge=0, le=2000)
-    carbs: float = Field(default=0, ge=0, le=2000)
-    fat: float = Field(default=0, ge=0, le=2000)
+    # NULL = unknown (kept as NULL); an explicit 0 is a known zero. Omitting a
+    # field keeps the historical 0 default for older clients.
+    protein: float | None = Field(default=0, ge=0, le=2000, allow_inf_nan=False)
+    carbs: float | None = Field(default=0, ge=0, le=2000, allow_inf_nan=False)
+    fat: float | None = Field(default=0, ge=0, le=2000, allow_inf_nan=False)
     ingredients: str = Field(default="", max_length=4000)
     serving_grams: int = Field(default=100, ge=1, le=10000)
 
@@ -528,9 +542,9 @@ class IngredientInput(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     category: str = Field(default="Другое", max_length=50)
     kcal: float = Field(ge=0, le=10000)
-    p: float = Field(default=0, ge=0, le=1000)
-    c: float = Field(default=0, ge=0, le=1000)
-    f: float = Field(default=0, ge=0, le=1000)
+    p: float | None = Field(default=0, ge=0, le=1000, allow_inf_nan=False)
+    c: float | None = Field(default=0, ge=0, le=1000, allow_inf_nan=False)
+    f: float | None = Field(default=0, ge=0, le=1000, allow_inf_nan=False)
     grams: int = Field(ge=1, le=10000)
 
 
@@ -581,11 +595,16 @@ def update_portion(meal_id: int, payload: PortionInput, db: Session = Depends(ge
     row = db.query(MealEntry).filter(MealEntry.id == meal_id, MealEntry.user_id == user.id).first()
     if row is None:
         raise HTTPException(404, "Meal not found")
+
+    def scale(value: float | None) -> float | None:
+        # An unknown macro stays unknown when the portion is resized.
+        return None if value is None else round(value * ratio, 1)
+
     ratio = payload.serving_grams / max(row.base_serving_grams, 1)
     row.calories = round(row.base_calories * ratio)
-    row.protein = round(row.base_protein * ratio, 1)
-    row.carbs = round(row.base_carbs * ratio, 1)
-    row.fat = round(row.base_fat * ratio, 1)
+    row.protein = scale(row.base_protein)
+    row.carbs = scale(row.base_carbs)
+    row.fat = scale(row.base_fat)
     row.serving_grams = payload.serving_grams
     db.commit()
     db.refresh(row)

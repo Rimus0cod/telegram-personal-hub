@@ -44,33 +44,45 @@ export function isValidCalorieTarget(value: number): boolean {
   );
 }
 
+/** A validation failure is a stable key plus numeric parameters. */
+export interface ValidationIssue {
+  key: string;
+  params?: Record<string, string | number>;
+}
+
 /** Mirrors the backend preference constraints before a PATCH is attempted. */
-export function validateNutritionTargets(targets: NutritionTargets): string | null {
+export function validateNutritionTargets(targets: NutritionTargets): ValidationIssue | null {
   if (!isValidCalorieTarget(targets.calories)) {
-    return 'Цель по калориям: целое число от 500 до 10 000.';
+    return {
+      key: 'nutrition.validation.caloriesInvalid',
+      params: { min: MIN_CALORIE_TARGET, max: MAX_CALORIE_TARGET },
+    };
   }
   const macroLimits: [keyof Omit<NutritionTargets, 'calories'>, string, number][] = [
-    ['protein', 'белкам', MAX_PROTEIN_TARGET],
-    ['carbs', 'углеводам', MAX_CARBS_TARGET],
-    ['fat', 'жирам', MAX_FAT_TARGET],
+    ['protein', 'nutrition.validation.proteinInvalid', MAX_PROTEIN_TARGET],
+    ['carbs', 'nutrition.validation.carbsInvalid', MAX_CARBS_TARGET],
+    ['fat', 'nutrition.validation.fatInvalid', MAX_FAT_TARGET],
   ];
-  for (const [key, label, maximum] of macroLimits) {
+  for (const [key, messageKey, maximum] of macroLimits) {
     const value = targets[key];
     if (!Number.isInteger(value) || value < 0 || value > maximum) {
-      return `Цель по ${label}: целое число от 0 до ${maximum.toLocaleString('ru-RU')}.`;
+      return { key: messageKey, params: { max: maximum } };
     }
   }
   return null;
 }
 
-export function validateMacroPercentages(percentages: MacroPercentages): string | null {
+export function validateMacroPercentages(percentages: MacroPercentages): ValidationIssue | null {
   const values = [percentages.protein, percentages.carbs, percentages.fat];
   if (values.some((value) => !Number.isFinite(value) || value < 0 || value > 100)) {
-    return 'Каждый процент должен быть числом от 0 до 100.';
+    return { key: 'nutrition.validation.percentageInvalid' };
   }
   const total = values.reduce((sum, value) => sum + value, 0);
   if (Math.abs(total - 100) > 0.01) {
-    return `Сумма процентов должна быть 100. Сейчас: ${Math.round(total * 10) / 10}.`;
+    return {
+      key: 'nutrition.validation.percentageSum',
+      params: { total: Math.round(total * 10) / 10 },
+    };
   }
   return null;
 }
