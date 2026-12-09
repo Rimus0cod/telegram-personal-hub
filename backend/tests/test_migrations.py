@@ -16,7 +16,7 @@ import pytest
 
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
-HEAD = "0013_daily_planner"
+HEAD = "0018_session_integrity"
 LEGACY_REVISION = "0002_add_last_city"
 
 
@@ -1006,6 +1006,15 @@ GLOBAL_CATALOG_TABLES = {
     "recipe_ingredients", "food_search_terms", "recipe_details",
 }
 
+WORKOUT_TABLES = {
+    "exercises", "muscle_groups", "exercise_muscle_groups",
+    "workout_programs", "program_weeks", "workout_templates",
+    "template_exercises", "template_exercise_sets",
+    "program_schedule_entries",
+    "schedule_entry_exercises", "schedule_entry_sets",
+    "workout_sessions", "workout_session_exercises", "workout_session_sets",
+}
+
 
 def _schema_snapshot(path):
     snapshot = {}
@@ -1037,7 +1046,7 @@ def test_fresh_schema_matches_frozen_snapshot(tmp_path):
 
     actual = _schema_snapshot(database)
     actual = {name: value for name, value in actual.items()
-              if name not in GLOBAL_CATALOG_TABLES}
+              if name not in GLOBAL_CATALOG_TABLES | WORKOUT_TABLES}
     assert set(actual) == set(_EXPECTED_SCHEMA)
     for table, expected in _EXPECTED_SCHEMA.items():
         assert actual[table]["columns"] == expected["columns"], table
@@ -1128,6 +1137,796 @@ def _assert_search_backfill(database):
         "ix_food_search_terms_normalized_prefix",
         "ix_community_foods_normalized",
     } <= indexes
+
+
+def test_alembic_sqlite_engine_enables_foreign_keys(tmp_path):
+    from sqlalchemy import text
+
+    from app.database import create_migration_engine
+
+    database = tmp_path / "alembic-fk.db"
+    engine = create_migration_engine(
+        {"sqlalchemy.url": f"sqlite:///{database.as_posix()}"}
+    )
+    try:
+        with engine.connect() as connection:
+            assert connection.execute(text("PRAGMA foreign_keys")).scalar() == 1
+    finally:
+        engine.dispose()
+
+
+def test_workout_foundation_schema_and_seed(tmp_path):
+    database = tmp_path / "workout.db"
+    _upgrade(database)
+
+    assert _version(database) == HEAD
+    assert WORKOUT_TABLES <= _tables(database)
+    assert {
+        "id", "user_id", "name", "description", "equipment", "movement_type",
+        "is_system", "created_at", "updated_at",
+    } <= _columns(database, "exercises")
+    assert {
+        "id", "user_id", "name", "description", "goal", "duration_weeks",
+        "start_date", "status", "created_at", "updated_at",
+    } <= _columns(database, "workout_programs")
+    assert {
+        "id", "program_id", "week_number", "name", "week_type", "notes",
+    } <= _columns(database, "program_weeks")
+    assert {
+        "id", "schedule_entry_id", "source_exercise_id",
+        "source_template_exercise_id",
+        "exercise_name_snapshot", "sort_order", "notes", "rest_seconds",
+        "created_at", "updated_at",
+    } <= _columns(database, "schedule_entry_exercises")
+    assert {
+        "id", "schedule_entry_exercise_id", "set_number", "set_type",
+        "target_reps_min", "target_reps_max", "target_weight", "target_rir",
+        "target_rpe", "rest_seconds",
+    } <= _columns(database, "schedule_entry_sets")
+    assert {
+        "id", "user_id", "program_id", "program_week_id", "template_id",
+        "name", "status", "started_at", "finished_at", "duration_seconds",
+        "notes", "client_id", "client_fingerprint", "created_at", "updated_at",
+    } <= _columns(database, "workout_sessions")
+    assert {
+        "id", "session_id", "source_exercise_id", "exercise_name_snapshot",
+        "sort_order", "notes", "status", "operation_key",
+        "operation_fingerprint", "created_at", "updated_at",
+    } <= _columns(database, "workout_session_exercises")
+    assert {
+        "id", "session_exercise_id", "set_number", "set_type",
+        "target_reps_min", "target_reps_max", "target_weight", "target_rir",
+        "target_rpe", "actual_reps", "actual_weight", "actual_rir",
+        "actual_rpe", "completed", "completed_at", "rest_seconds", "notes",
+        "operation_key", "operation_fingerprint",
+    } <= _columns(database, "workout_session_sets")
+
+    assert {
+        "uq_workout_programs_active_user",
+        "ix_exercises_user_name",
+        "ix_exercises_system_name",
+        "ix_template_exercises_template_order",
+        "ix_schedule_entry_exercises_entry_order",
+        "ix_schedule_entry_sets_schedule_entry_exercise_id",
+        "uq_schedule_entry_exercises_source",
+        "uq_workout_sessions_user_client",
+        "uq_workout_sessions_active_user",
+        "ix_workout_sessions_user_status",
+        "uq_workout_session_exercises_operation",
+        "uq_workout_session_sets_number",
+        "uq_workout_session_sets_operation",
+    } <= _indexes(database)
+
+    groups = dict(_query(database, "SELECT key, sort_order FROM muscle_groups"))
+    assert len(groups) == 16
+    assert groups["chest"] == 10
+    assert groups["abs"] == 160
+
+    system_count = _query(
+        database, "SELECT COUNT(*) FROM exercises WHERE is_system = 1"
+    )[0][0]
+    assert system_count >= 20
+    bench_id = _query(
+        database, "SELECT id FROM exercises WHERE name = 'Bench Press' AND is_system = 1"
+    )[0][0]
+    links = set(_query(
+        database,
+        "SELECT mg.key, link.role FROM exercise_muscle_groups link "
+        "JOIN muscle_groups mg ON mg.id = link.muscle_group_id "
+        "WHERE link.exercise_id = ?",
+        (bench_id,),
+    ))
+    assert ("chest", "primary") in links
+    assert ("triceps", "secondary") in links
+
+    # The partial unique index allows one active program per user but still
+    # allows drafts and other users' active programs.
+    connection = sqlite3.connect(database)
+    try:
+        connection.execute(
+            "INSERT INTO users (id, telegram_id, first_name, created_at) "
+            "VALUES (901, 990001, 'One', CURRENT_TIMESTAMP)"
+        )
+        connection.execute(
+            "INSERT INTO users (id, telegram_id, first_name, created_at) "
+            "VALUES (902, 990002, 'Two', CURRENT_TIMESTAMP)"
+        )
+        insert = (
+            "INSERT INTO workout_programs "
+            "(user_id, name, duration_weeks, status, created_at, updated_at) "
+            "VALUES (?, ?, 4, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+        )
+        connection.execute(insert, (901, "Draft", "draft"))
+        connection.execute(insert, (901, "Active", "active"))
+        connection.commit()
+        with pytest.raises(sqlite3.IntegrityError):
+            connection.execute(insert, (901, "Second active", "active"))
+        connection.rollback()
+        connection.execute(insert, (902, "Other user active", "active"))
+        connection.commit()
+
+        connection.execute(
+            "INSERT INTO program_weeks (program_id, week_number, week_type) "
+            "VALUES (1, 1, 'normal')"
+        )
+        with pytest.raises(sqlite3.IntegrityError):
+            connection.execute(
+                "INSERT INTO program_weeks (program_id, week_number, week_type) "
+                "VALUES (1, 1, 'normal')"
+            )
+        connection.rollback()
+    finally:
+        connection.close()
+
+
+def test_workout_migration_reconciles_an_existing_database(tmp_path):
+    database = tmp_path / "workout-legacy.db"
+    _upgrade(database)
+    _execute_script(
+        database,
+        """
+        INSERT INTO users (id, telegram_id, first_name, created_at)
+        VALUES (1, 910001, 'Legacy', CURRENT_TIMESTAMP);
+        INSERT INTO notes (id, user_id, title, content, created_at, updated_at)
+        VALUES (1, 1, 'Keep me', 'Existing note', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+        """,
+    )
+    drops = "\n".join(
+        f"DROP TABLE {table};"
+        for table in (
+            "workout_session_sets", "workout_session_exercises",
+            "workout_sessions",
+            "schedule_entry_sets", "schedule_entry_exercises",
+            "program_schedule_entries", "template_exercise_sets",
+            "template_exercises", "workout_templates", "program_weeks",
+            "workout_programs", "exercise_muscle_groups", "exercises",
+            "muscle_groups",
+        )
+    )
+    _execute_script(
+        database,
+        f"UPDATE alembic_version SET version_num = '0013_daily_planner';\n{drops}",
+    )
+    assert WORKOUT_TABLES.isdisjoint(_tables(database))
+
+    _upgrade(database)
+
+    assert _version(database) == HEAD
+    assert WORKOUT_TABLES <= _tables(database)
+    assert _query(database, "SELECT title, content FROM notes WHERE id = 1") == [
+        ("Keep me", "Existing note")
+    ]
+    assert _query(database, "SELECT COUNT(*) FROM muscle_groups")[0][0] == 16
+
+    # Re-running the migration must not duplicate seed rows.
+    before = _query(database, "SELECT COUNT(*) FROM exercises WHERE is_system = 1")[0][0]
+    _upgrade(database)
+    assert _query(database, "SELECT COUNT(*) FROM exercises WHERE is_system = 1")[0][0] == before
+
+
+def test_workout_snapshot_backfill_preserves_existing_plans(tmp_path):
+    database = tmp_path / "workout-backfill.db"
+    _assert_ok(
+        _run_alembic(
+            _sqlite_url(database), "upgrade", "0014_workout_foundation"
+        )
+    )
+    _execute_script(
+        database,
+        """
+        INSERT INTO users (id, telegram_id, first_name, created_at)
+        VALUES (1000, 910100, 'Backfill', CURRENT_TIMESTAMP);
+        INSERT INTO exercises (id, user_id, name, is_system, created_at, updated_at)
+        VALUES (1000, NULL, 'Snapshot Bench', TRUE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+        INSERT INTO workout_templates (id, user_id, name, created_at, updated_at)
+        VALUES (1000, 1000, 'Push', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+        INSERT INTO template_exercises
+            (id, template_id, exercise_id, sort_order, notes, rest_seconds,
+             created_at, updated_at)
+        VALUES (1000, 1000, 1000, 2, 'Pause', 120,
+                CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+        INSERT INTO template_exercise_sets
+            (id, template_exercise_id, set_number, set_type, target_reps_min,
+             target_reps_max, target_weight, target_rir, target_rpe, rest_seconds)
+        VALUES (1000, 1000, 1, 'warmup', 12, 15, NULL, NULL, NULL, 60),
+               (1001, 1000, 2, 'working', 8, 10, 60, 2, NULL, 120);
+        INSERT INTO workout_programs
+            (id, user_id, name, duration_weeks, status, created_at, updated_at)
+        VALUES (1000, 1000, 'Plan', 4, 'draft', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+        INSERT INTO program_weeks (id, program_id, week_number, week_type)
+        VALUES (1000, 1000, 1, 'normal');
+        INSERT INTO program_schedule_entries
+            (id, program_week_id, day_of_week, template_id, title, sort_order)
+        VALUES (1000, 1000, 1, 1000, 'Push', 0);
+        """,
+    )
+
+    _upgrade(database)
+
+    exercises = _query(
+        database,
+        "SELECT exercise_name_snapshot, sort_order, notes, rest_seconds "
+        "FROM schedule_entry_exercises WHERE schedule_entry_id = 1000",
+    )
+    assert exercises == [("Snapshot Bench", 2, "Pause", 120)]
+    sets = _query(
+        database,
+        "SELECT set_number, set_type, target_reps_min, target_reps_max, "
+        "target_weight, target_rir, rest_seconds "
+        "FROM schedule_entry_sets ORDER BY set_number",
+    )
+    assert sets == [
+        (1, "warmup", 12, 15, None, None, 60),
+        (2, "working", 8, 10, 60, 2, 120),
+    ]
+    # The original template and set rows are untouched.
+    assert _query(
+        database, "SELECT COUNT(*) FROM template_exercise_sets"
+    )[0][0] >= 2
+
+
+def _prepare_0015(database):
+    result = _run_alembic(
+        _sqlite_url(database), "upgrade", "0015_workout_weekly_snapshots"
+    )
+    _assert_ok(result)
+
+
+def _set_revision(database, revision):
+    _execute_script(
+        database,
+        f"UPDATE alembic_version SET version_num = '{revision}';",
+    )
+
+
+def _rebuild_table_with(database, table, old, new):
+    sql = _query(
+        database,
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name=?",
+        (table,),
+    )[0][0]
+    assert old in sql, (table, old, sql)
+    _execute_script(
+        database,
+        f"DROP TABLE {table};\n{sql.replace(old, new)};",
+    )
+
+
+def _workout_snapshot_fixture(database, *, duplicate_source=False, high=2000):
+    now = "CURRENT_TIMESTAMP"
+    duplicates = ""
+    if duplicate_source:
+        duplicates = f"""
+        INSERT INTO template_exercises
+            (id, template_id, exercise_id, sort_order, rest_seconds,
+             created_at, updated_at)
+        VALUES ({high + 11}, {high}, {high}, 0, 90, {now}, {now});
+        INSERT INTO template_exercise_sets
+            (template_exercise_id, set_number, set_type, target_reps_min,
+             target_reps_max, target_weight)
+        VALUES ({high + 11}, 1, 'working', 8, 10, 45);
+        """
+    _execute_script(
+        database,
+        f"""
+        INSERT INTO users (id, telegram_id, first_name, created_at)
+        VALUES ({high}, {high + 100000}, 'Snapshot', {now});
+        INSERT INTO exercises (id, user_id, name, is_system, created_at, updated_at)
+        VALUES ({high}, NULL, 'Snapshot Bench', TRUE, {now}, {now}),
+               ({high + 1}, NULL, 'Snapshot Squat', TRUE, {now}, {now});
+        INSERT INTO workout_templates
+            (id, user_id, name, created_at, updated_at)
+        VALUES ({high}, {high}, 'Plan', {now}, {now});
+        INSERT INTO template_exercises
+            (id, template_id, exercise_id, sort_order, notes, rest_seconds,
+             created_at, updated_at)
+        VALUES ({high}, {high}, {high}, 0, 'Pause', 90, {now}, {now}),
+               ({high + 1}, {high}, {high + 1}, 1, NULL, 120, {now}, {now});
+        {duplicates}
+        INSERT INTO template_exercise_sets
+            (template_exercise_id, set_number, set_type, target_reps_min,
+             target_reps_max, target_weight)
+        VALUES ({high}, 1, 'working', 8, 10, 60),
+               ({high}, 2, 'working', 8, 10, 55),
+               ({high + 1}, 1, 'working', 5, 5, 100);
+        INSERT INTO workout_programs
+            (id, user_id, name, duration_weeks, status, created_at, updated_at)
+        VALUES ({high}, {high}, 'Program', 4, 'draft', {now}, {now});
+        INSERT INTO program_weeks (id, program_id, week_number, week_type)
+        VALUES ({high}, {high}, 1, 'normal');
+        INSERT INTO program_schedule_entries
+            (id, program_week_id, day_of_week, template_id, sort_order)
+        VALUES ({high}, {high}, 1, {high}, 0);
+        """,
+    )
+    return high
+
+
+def test_workout_snapshot_backfill_retry_restores_missing_rows(tmp_path):
+    database = tmp_path / "workout-retry.db"
+    _prepare_0015(database)
+    high = _workout_snapshot_fixture(database)
+    _upgrade(database)
+
+    snapshot_exercises = _query(
+        database,
+        "SELECT id, source_template_exercise_id, source_exercise_id "
+        "FROM schedule_entry_exercises WHERE schedule_entry_id = ? "
+        "ORDER BY source_template_exercise_id",
+        (high,),
+    )
+    assert len(snapshot_exercises) == 2
+    assert [row[1] for row in snapshot_exercises] == [high, high + 1]
+    first_id = snapshot_exercises[0][0]
+    second_id = snapshot_exercises[1][0]
+    first_set_one = _query(
+        database,
+        "SELECT id FROM schedule_entry_sets "
+        "WHERE schedule_entry_exercise_id = ? AND set_number = 1",
+        (first_id,),
+    )[0][0]
+    _execute_script(
+        database,
+        f"""
+        UPDATE schedule_entry_sets SET target_weight = 77
+        WHERE id = {first_set_one};
+        DELETE FROM schedule_entry_exercises WHERE id = {second_id};
+        DELETE FROM schedule_entry_sets
+        WHERE schedule_entry_exercise_id = {first_id} AND set_number = 2;
+        """,
+    )
+    _set_revision(database, "0015_workout_weekly_snapshots")
+    _upgrade(database)
+
+    restored = _query(
+        database,
+        "SELECT id, source_template_exercise_id FROM schedule_entry_exercises "
+        "WHERE schedule_entry_id = ? ORDER BY source_template_exercise_id",
+        (high,),
+    )
+    assert [row[1] for row in restored] == [high, high + 1]
+    first_id = restored[0][0]
+    assert _query(
+        database,
+        "SELECT set_number, target_weight FROM schedule_entry_sets "
+        "WHERE schedule_entry_exercise_id = ? ORDER BY set_number",
+        (first_id,),
+    ) == [(1, 77), (2, 55)]
+    assert _query(
+        database,
+        "SELECT COUNT(*) FROM schedule_entry_exercises WHERE schedule_entry_id = ?",
+        (high,),
+    )[0][0] == 2
+
+    # A second reconciliation must not duplicate rows or overwrite the edit.
+    _set_revision(database, "0015_workout_weekly_snapshots")
+    _upgrade(database)
+    assert _query(
+        database,
+        "SELECT COUNT(*) FROM schedule_entry_exercises WHERE schedule_entry_id = ?",
+        (high,),
+    )[0][0] == 2
+    assert _query(
+        database,
+        "SELECT target_weight FROM schedule_entry_sets WHERE id = ?",
+        (first_set_one,),
+    )[0][0] == 77
+
+
+def test_workout_snapshot_backfill_rejects_ambiguous_mapping(tmp_path):
+    database = tmp_path / "workout-ambiguous.db"
+    _assert_ok(
+        _run_alembic(
+            _sqlite_url(database), "upgrade", "0014_workout_foundation"
+        )
+    )
+    high = 3000
+    _workout_snapshot_fixture(database, high=high)
+    _execute_script(
+        database,
+        f"""
+        INSERT INTO template_exercises
+            (id, template_id, exercise_id, sort_order, rest_seconds,
+             created_at, updated_at)
+        VALUES ({high + 2}, {high}, {high}, 0, 90,
+                CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+        INSERT INTO template_exercise_sets
+            (template_exercise_id, set_number, set_type, target_reps_min,
+             target_reps_max, target_weight)
+        VALUES ({high + 2}, 1, 'working', 8, 10, 50);
+        """,
+    )
+    result = _run_alembic(_sqlite_url(database), "upgrade", "head")
+    assert result.returncode != 0
+    assert "ambiguous" in (result.stdout + result.stderr)
+    assert _version(database) == "0015_workout_weekly_snapshots"
+
+
+def test_workout_active_index_wrong_predicate_is_repaired_safely(tmp_path):
+    database = tmp_path / "workout-active-index.db"
+    _prepare_0015(database)
+    _execute_script(
+        database,
+        """
+        DROP INDEX uq_workout_programs_active_user;
+        CREATE UNIQUE INDEX uq_workout_programs_active_user
+            ON workout_programs (user_id) WHERE status = 'draft';
+        INSERT INTO users (id, telegram_id, first_name, created_at)
+        VALUES (4000, 400000, 'Index', CURRENT_TIMESTAMP);
+        INSERT INTO workout_programs
+            (user_id, name, duration_weeks, status, created_at, updated_at)
+        VALUES (4000, 'Active', 4, 'active', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+        """,
+    )
+    _upgrade(database)
+    assert _version(database) == HEAD
+    sql = _query(
+        database,
+        "SELECT sql FROM sqlite_master WHERE name='uq_workout_programs_active_user'",
+    )[0][0]
+    assert "status = 'active'" in sql
+    connection = sqlite3.connect(database)
+    try:
+        with pytest.raises(sqlite3.IntegrityError):
+            connection.execute(
+                "INSERT INTO workout_programs "
+                "(user_id, name, duration_weeks, status, created_at, updated_at) "
+                "VALUES (4000, 'Second', 4, 'active', CURRENT_TIMESTAMP, "
+                "CURRENT_TIMESTAMP)"
+            )
+        connection.rollback()
+    finally:
+        connection.close()
+
+
+def test_workout_active_index_repair_refuses_duplicate_active_programs(tmp_path):
+    database = tmp_path / "workout-active-duplicates.db"
+    _prepare_0015(database)
+    _execute_script(
+        database,
+        """
+        DROP INDEX uq_workout_programs_active_user;
+        CREATE UNIQUE INDEX uq_workout_programs_active_user
+            ON workout_programs (user_id) WHERE status = 'draft';
+        INSERT INTO users (id, telegram_id, first_name, created_at)
+        VALUES (4100, 410000, 'Index', CURRENT_TIMESTAMP);
+        INSERT INTO workout_programs
+            (user_id, name, duration_weeks, status, created_at, updated_at)
+        VALUES (4100, 'A', 4, 'active', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+               (4100, 'B', 4, 'active', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+        """,
+    )
+    result = _run_alembic(_sqlite_url(database), "upgrade", "head")
+    assert result.returncode != 0
+    assert "duplicate active programs" in (result.stdout + result.stderr)
+    assert _version(database) == "0015_workout_weekly_snapshots"
+
+
+@pytest.mark.parametrize(
+    ("table", "old", "new", "needle"),
+    [
+        (
+            "template_exercise_sets",
+            "target_weight DOUBLE",
+            "target_weight TEXT",
+            "target_weight",
+        ),
+        (
+            "template_exercise_sets",
+            "target_weight DOUBLE",
+            "target_weight DOUBLE NOT NULL",
+            "target_weight",
+        ),
+        (
+            "program_weeks",
+            "PRIMARY KEY (id)",
+            "UNIQUE (id)",
+            "primary key",
+        ),
+        (
+            "template_exercise_sets",
+            "target_weight IS NULL OR (target_weight >= 0 AND target_weight <= 1000)",
+            "target_weight IS NULL OR target_weight >= 0",
+            "check constraint",
+        ),
+        (
+            "schedule_entry_exercises",
+            "REFERENCES exercises (id) ON DELETE SET NULL",
+            "REFERENCES exercises (id)",
+            "ON DELETE",
+        ),
+    ],
+)
+def test_workout_structural_validation_rejects_incompatible_schema(
+    tmp_path, table, old, new, needle
+):
+    database = tmp_path / f"workout-structure-{table}.db"
+    _prepare_0015(database)
+    _rebuild_table_with(database, table, old, new)
+    _set_revision(database, "0015_workout_weekly_snapshots")
+    result = _run_alembic(_sqlite_url(database), "upgrade", "head")
+    assert result.returncode != 0
+    assert needle.lower() in (result.stdout + result.stderr).lower()
+    assert _version(database) == "0015_workout_weekly_snapshots"
+
+
+def _prepare_0017(database):
+    _assert_ok(
+        _run_alembic(
+            _sqlite_url(database), "upgrade", "0017_workout_sessions"
+        )
+    )
+
+
+def _insert_session(database, user_id=5000, session_id=5000, status="in_progress"):
+    _execute_script(
+        database,
+        f"""
+        INSERT INTO users (id, telegram_id, first_name, created_at)
+        VALUES ({user_id}, {user_id + 100000}, 'Session', CURRENT_TIMESTAMP);
+        INSERT INTO workout_sessions
+            (id, user_id, name, status, started_at, created_at, updated_at)
+        VALUES ({session_id}, {user_id}, 'Session', '{status}',
+                CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+        """,
+    )
+
+
+def test_session_integrity_rejects_duplicate_active_sessions(tmp_path):
+    database = tmp_path / "session-duplicates.db"
+    _prepare_0017(database)
+    _execute_script(
+        database,
+        """
+        DROP INDEX IF EXISTS uq_workout_sessions_active_user;
+        INSERT INTO users (id, telegram_id, first_name, created_at)
+        VALUES (5000, 510000, 'Session', CURRENT_TIMESTAMP);
+        INSERT INTO workout_sessions
+            (id, user_id, name, status, started_at, created_at, updated_at)
+        VALUES (5000, 5000, 'First', 'in_progress',
+                CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+               (5001, 5000, 'Second', 'in_progress',
+                CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+        """,
+    )
+    result = _run_alembic(_sqlite_url(database), "upgrade", "head")
+    assert result.returncode != 0
+    assert "multiple in-progress sessions" in (result.stdout + result.stderr)
+    assert _version(database) == "0017_workout_sessions"
+
+
+def test_session_integrity_preserves_one_active_session_and_adds_keys(tmp_path):
+    database = tmp_path / "session-active.db"
+    _prepare_0017(database)
+    _insert_session(database)
+    _upgrade(database)
+
+    assert _version(database) == HEAD
+    assert "client_fingerprint" in _columns(database, "workout_sessions")
+    assert "operation_key" in _columns(database, "workout_session_exercises")
+    assert "operation_key" in _columns(database, "workout_session_sets")
+    assert _query(database, "SELECT name FROM workout_sessions WHERE id=5000") == [
+        ("Session",)
+    ]
+    connection = sqlite3.connect(database)
+    try:
+        with pytest.raises(sqlite3.IntegrityError):
+            connection.execute(
+                "INSERT INTO workout_sessions "
+                "(user_id, name, status, started_at, created_at, updated_at) "
+                "VALUES (5000, 'Second', 'in_progress', CURRENT_TIMESTAMP, "
+                "CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+            )
+        connection.rollback()
+    finally:
+        connection.close()
+
+
+@pytest.mark.parametrize(
+    ("table", "old", "new", "needle"),
+    [
+        (
+            "workout_sessions",
+            "status VARCHAR(16) NOT NULL",
+            "status TEXT NOT NULL",
+            "status",
+        ),
+        (
+            "workout_session_sets",
+            "NOT completed OR actual_reps IS NOT NULL",
+            "completed OR actual_reps IS NOT NULL",
+            "check",
+        ),
+        (
+            "workout_session_sets",
+            "REFERENCES workout_session_exercises (id) ON DELETE CASCADE",
+            "REFERENCES workout_session_exercises (id)",
+            "ON DELETE",
+        ),
+    ],
+)
+def test_session_integrity_rejects_incompatible_0017_schema(
+    tmp_path, table, old, new, needle
+):
+    database = tmp_path / f"session-incompatible-{table}.db"
+    _prepare_0017(database)
+    _rebuild_table_with(database, table, old, new)
+    _set_revision(database, "0017_workout_sessions")
+    result = _run_alembic(_sqlite_url(database), "upgrade", "head")
+    assert result.returncode != 0
+    assert needle.lower() in (result.stdout + result.stderr).lower()
+    assert _version(database) == "0017_workout_sessions"
+
+
+def test_workout_reconciliation_restores_missing_indexes(tmp_path):
+    database = tmp_path / "workout-indexes.db"
+    _upgrade(database)
+    _execute_script(
+        database,
+        """
+        DROP INDEX ix_exercises_user_name;
+        DROP INDEX ix_template_exercises_template_order;
+        DROP INDEX uq_workout_programs_active_user;
+        DROP INDEX ix_schedule_entry_exercises_entry_order;
+        UPDATE alembic_version SET version_num = '0013_daily_planner';
+        """,
+    )
+    _upgrade(database)
+
+    assert _version(database) == HEAD
+    assert {
+        "ix_exercises_user_name",
+        "ix_template_exercises_template_order",
+        "uq_workout_programs_active_user",
+        "ix_schedule_entry_exercises_entry_order",
+    } <= _indexes(database)
+
+    # The repaired partial index still allows exactly one active program.
+    connection = sqlite3.connect(database)
+    try:
+        connection.execute(
+            "INSERT INTO users (id, telegram_id, first_name, created_at) "
+            "VALUES (1100, 910110, 'Active', CURRENT_TIMESTAMP)"
+        )
+        insert = (
+            "INSERT INTO workout_programs "
+            "(user_id, name, duration_weeks, status, created_at, updated_at) "
+            "VALUES (?, ?, 4, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+        )
+        connection.execute(insert, (1100, "One", "active"))
+        connection.commit()
+        with pytest.raises(sqlite3.IntegrityError):
+            connection.execute(insert, (1100, "Two", "active"))
+        connection.rollback()
+    finally:
+        connection.close()
+
+
+def test_workout_reconciliation_rejects_wrong_index_structure(tmp_path):
+    database = tmp_path / "workout-wrong-index.db"
+    _upgrade(database)
+    _execute_script(
+        database,
+        """
+        DROP INDEX ix_exercises_user_name;
+        CREATE INDEX ix_exercises_user_name ON exercises (name);
+        UPDATE alembic_version SET version_num = '0014_workout_foundation';
+        """,
+    )
+    result = _run_alembic(_sqlite_url(database), "upgrade", "head")
+    assert result.returncode != 0
+    assert "has" in (result.stdout + result.stderr)
+    assert "expected" in (result.stdout + result.stderr)
+    assert _version(database) == "0014_workout_foundation"
+
+
+def test_workout_reconciliation_restores_missing_tables_and_repeats_safely(tmp_path):
+    database = tmp_path / "workout-tables.db"
+    _upgrade(database)
+    _execute_script(
+        database,
+        """
+        DROP TABLE schedule_entry_sets;
+        DROP TABLE template_exercise_sets;
+        UPDATE alembic_version SET version_num = '0014_workout_foundation';
+        """,
+    )
+    _upgrade(database)
+
+    assert _version(database) == HEAD
+    assert {
+        "schedule_entry_sets", "template_exercise_sets",
+    } <= _tables(database)
+    counts = {
+        table: _query(database, f"SELECT COUNT(*) FROM {table}")[0][0]
+        for table in ("exercises", "muscle_groups", "template_exercise_sets")
+    }
+
+    _upgrade(database)
+    assert {
+        table: _query(database, f"SELECT COUNT(*) FROM {table}")[0][0]
+        for table in counts
+    } == counts
+
+
+def test_workout_reconciliation_repairs_partial_seed_rows(tmp_path):
+    database = tmp_path / "workout-seeds.db"
+    _upgrade(database)
+    system_count = _query(
+        database, "SELECT COUNT(*) FROM exercises WHERE is_system = 1"
+    )[0][0]
+    link_count = _query(
+        database, "SELECT COUNT(*) FROM exercise_muscle_groups"
+    )[0][0]
+    _execute_script(
+        database,
+        """
+        DELETE FROM exercise_muscle_groups
+        WHERE muscle_group_id = (SELECT id FROM muscle_groups WHERE key = 'chest');
+        DELETE FROM muscle_groups WHERE key = 'chest';
+        DELETE FROM exercise_muscle_groups
+        WHERE exercise_id = (SELECT id FROM exercises WHERE name = 'Plank' AND is_system = TRUE);
+        DELETE FROM exercises WHERE name = 'Plank' AND is_system = TRUE;
+        UPDATE alembic_version SET version_num = '0014_workout_foundation';
+        """,
+    )
+    _upgrade(database)
+
+    assert _query(database, "SELECT COUNT(*) FROM muscle_groups")[0][0] == 16
+    assert _query(
+        database, "SELECT COUNT(*) FROM exercises WHERE is_system = 1"
+    )[0][0] == system_count
+    assert _query(
+        database,
+        "SELECT COUNT(*) FROM exercise_muscle_groups link "
+        "JOIN muscle_groups mg ON mg.id = link.muscle_group_id "
+        "WHERE mg.key = 'chest'",
+    )[0][0] > 0
+    assert _query(
+        database, "SELECT COUNT(*) FROM exercise_muscle_groups"
+    )[0][0] == link_count
+
+    _upgrade(database)
+    assert _query(
+        database, "SELECT COUNT(*) FROM exercises WHERE is_system = 1"
+    )[0][0] == system_count
+
+
+def test_workout_reconciliation_rejects_incompatible_snapshot_table(tmp_path):
+    database = tmp_path / "workout-incompatible.db"
+    _upgrade(database)
+    _execute_script(
+        database,
+        """
+        DROP TABLE schedule_entry_sets;
+        CREATE TABLE schedule_entry_sets (id INTEGER PRIMARY KEY);
+        UPDATE alembic_version SET version_num = '0014_workout_foundation';
+        """,
+    )
+    result = _run_alembic(_sqlite_url(database), "upgrade", "head")
+    assert result.returncode != 0
+    assert "missing column" in (result.stdout + result.stderr)
+    assert _version(database) == "0014_workout_foundation"
 
 
 def test_multilingual_search_schema_and_backfill(tmp_path):
@@ -2056,7 +2855,7 @@ def test_postgres_fresh_upgrade_matches_frozen_snapshot(postgres_schema):
             },
         }
         for name, value in actual.items()
-        if name not in GLOBAL_CATALOG_TABLES
+        if name not in GLOBAL_CATALOG_TABLES | WORKOUT_TABLES
     }
     assert set(actual) == set(_PG_EXPECTED_SCHEMA)
     for table, expected in _PG_EXPECTED_SCHEMA.items():
@@ -2092,6 +2891,70 @@ def test_postgres_global_catalog_foundation_schema(postgres_schema):
         "uq_food_translations_food_language"][1] is True
     assert _pg_indexes(engine, schema, "food_barcodes")[
         "uq_food_barcodes_barcode"][1] is True
+
+
+def test_postgres_workout_foundation_schema(postgres_schema):
+    url, schema, engine = postgres_schema
+
+    result = _pg_run(url, schema, "upgrade", "head")
+    _assert_ok(result)
+
+    assert _pg_version(engine, schema) == HEAD
+    tables = _pg_tables(engine, schema)
+    assert WORKOUT_TABLES <= tables
+    assert {
+        "id", "user_id", "name", "description", "equipment", "movement_type",
+        "is_system", "created_at", "updated_at",
+    } <= _pg_columns(engine, schema, "exercises")
+    assert {
+        "id", "user_id", "name", "description", "goal", "duration_weeks",
+        "start_date", "status", "created_at", "updated_at",
+    } <= _pg_columns(engine, schema, "workout_programs")
+    assert {
+        "id", "schedule_entry_id", "source_exercise_id",
+        "source_template_exercise_id", "exercise_name_snapshot",
+        "sort_order", "notes", "rest_seconds", "created_at", "updated_at",
+    } <= _pg_columns(engine, schema, "schedule_entry_exercises")
+    assert {
+        "id", "schedule_entry_exercise_id", "set_number", "set_type",
+        "target_reps_min", "target_reps_max", "target_weight", "target_rir",
+        "target_rpe", "rest_seconds",
+    } <= _pg_columns(engine, schema, "schedule_entry_sets")
+    assert {
+        "id", "user_id", "program_id", "program_week_id", "template_id",
+        "name", "status", "started_at", "finished_at", "duration_seconds",
+        "notes", "client_id", "client_fingerprint", "created_at", "updated_at",
+    } <= _pg_columns(engine, schema, "workout_sessions")
+    assert {
+        "id", "session_id", "source_exercise_id", "exercise_name_snapshot",
+        "sort_order", "notes", "status", "operation_key",
+        "operation_fingerprint", "created_at", "updated_at",
+    } <= _pg_columns(engine, schema, "workout_session_exercises")
+    assert {
+        "id", "session_exercise_id", "set_number", "set_type",
+        "target_reps_min", "target_reps_max", "target_weight", "target_rir",
+        "target_rpe", "actual_reps", "actual_weight", "actual_rir",
+        "actual_rpe", "completed", "completed_at", "rest_seconds", "notes",
+        "operation_key", "operation_fingerprint",
+    } <= _pg_columns(engine, schema, "workout_session_sets")
+    assert _pg_indexes(engine, schema, "workout_programs")[
+        "uq_workout_programs_active_user"][1] is True
+    assert "ix_schedule_entry_exercises_entry_order" in _pg_indexes(
+        engine, schema, "schedule_entry_exercises"
+    )
+    assert "uq_schedule_entry_exercises_source" in _pg_indexes(
+        engine, schema, "schedule_entry_exercises"
+    )
+
+    from sqlalchemy import text
+
+    with engine.connect() as connection:
+        assert connection.execute(text(
+            f'SELECT COUNT(*) FROM "{schema}".muscle_groups'
+        )).scalar() == 16
+        assert connection.execute(text(
+            f'SELECT COUNT(*) FROM "{schema}".exercises WHERE is_system'
+        )).scalar() >= 20
 
 
 def test_postgres_catalog_cleanup_schema(postgres_schema):

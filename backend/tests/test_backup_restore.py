@@ -21,7 +21,7 @@ from app.models.models import Note, User
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 REPO_ROOT = BACKEND_DIR.parent
 SCRIPTS = REPO_ROOT / "scripts"
-EXPECTED_HEAD = "0009_recipe_composition"
+EXPECTED_HEAD = "0018_session_integrity"
 
 
 def _bash_path(path: Path) -> str:
@@ -206,10 +206,21 @@ def _assert_restored(pg_tools, target_name: str):
                     "SELECT count(*) FROM pg_indexes WHERE schemaname='public' AND indexname IN "
                     "('ix_users_telegram_id','ix_notes_user_updated','ix_tasks_user_completed',"
                     "'ix_focus_user_finished','uq_focus_sessions_user_client','ix_meals_user_day',"
-                    "'ix_recipes_user_name','ix_community_foods_barcode')"
+                    "'ix_recipes_user_name','ix_community_foods_barcode',"
+                    "'ix_exercises_user_name','uq_workout_programs_active_user',"
+                    "'ix_schedule_entry_exercises_entry_order',"
+                    "'uq_schedule_entry_exercises_source',"
+                    "'uq_workout_sessions_user_client',"
+                    "'uq_workout_sessions_active_user')"
                 )
             ).scalar()
-            assert indexes == 8
+            assert indexes == 14
+            assert connection.execute(
+                text(
+                    "SELECT to_regclass('public.schedule_entry_exercises') IS NOT NULL "
+                    "AND to_regclass('public.schedule_entry_sets') IS NOT NULL"
+                )
+            ).scalar() is True
     finally:
         engine.dispose()
 
@@ -369,6 +380,7 @@ def test_scripts_do_not_contain_automatic_drop_commands():
 REVISION_0002 = "0002_add_last_city"
 REVISION_0003 = "0003_nutrition_schema"
 REVISION_0004 = "0004_focus_session_client_id"
+REVISION_0018 = "0018_session_integrity"
 
 CORE_0002_INDEXES = (
     "ix_users_telegram_id",
@@ -382,6 +394,16 @@ CORE_0003_INDEXES = CORE_0002_INDEXES + (
     "ix_community_foods_barcode",
 )
 CORE_0004_INDEXES = CORE_0003_INDEXES + ("uq_focus_sessions_user_client",)
+CORE_0015_INDEXES = CORE_0004_INDEXES + (
+    "ix_exercises_user_name",
+    "uq_workout_programs_active_user",
+    "ix_schedule_entry_exercises_entry_order",
+    "uq_schedule_entry_exercises_source",
+)
+CORE_0018_INDEXES = CORE_0015_INDEXES + (
+    "uq_workout_sessions_user_client",
+    "uq_workout_sessions_active_user",
+)
 
 
 def _execute_sql(url, statement):
@@ -458,6 +480,7 @@ def _restored_head(url):
         (REVISION_0002, CORE_0002_INDEXES),
         (REVISION_0003, CORE_0003_INDEXES),
         (REVISION_0004, CORE_0004_INDEXES),
+        (REVISION_0018, CORE_0018_INDEXES),
     ],
 )
 def test_restore_accepts_each_supported_revision(
@@ -468,7 +491,7 @@ def test_restore_accepts_each_supported_revision(
     )
     target = _database_name("hub_55a_dst")
     try:
-        if revision != REVISION_0004:
+        if revision in (REVISION_0002, REVISION_0003):
             # A pre-0004 backup must not be required to contain the 0004 index.
             _execute_sql(source_url, "DROP INDEX IF EXISTS uq_focus_sessions_user_client")
         backup = _dump_database(pg_tools, source, tmp_path, revision)

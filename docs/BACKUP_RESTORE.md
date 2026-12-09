@@ -72,7 +72,7 @@ explicitly:
 
 ```bash
 export RESTORE_CONFIRM=hub_restore_20261115
-export EXPECTED_ALEMBIC_HEAD=0004_focus_session_client_id  # or 0002_add_last_city
+export EXPECTED_ALEMBIC_HEAD=0018_session_integrity
 export PGMAINTENANCE_DB=postgres
 
 bash scripts/restore-postgres.sh \
@@ -108,16 +108,34 @@ older `create_all()` with a richer schema still verifies at `0002`.
 | `0002_add_last_city` | `users`, `notes`, `tasks`, `focus_sessions`, `alembic_version` | `ix_users_telegram_id`, `ix_notes_user_updated`, `ix_tasks_user_completed`, `ix_focus_user_finished` |
 | `0003_nutrition_schema` | all `0002` tables plus `meal_entries`, `saved_recipes`, `community_foods` | all `0002` indexes plus `ix_meals_user_day`, `ix_recipes_user_name`, `ix_community_foods_barcode` |
 | `0004_focus_session_client_id` | same as `0003` | all `0003` indexes plus `uq_focus_sessions_user_client` |
+| `0005`–`0009` | catalog, global catalog, search and recipe tables | catalog/search indexes shown by the restore script |
+| `0010`–`0012` | `0009` tables plus `personal_foods` | all `0009` indexes plus the four `personal_foods` indexes |
+| `0013_daily_planner` | `0012` tables plus `daily_journals` | all `0012` indexes plus `ix_tasks_scheduled_date` and both `daily_journals` indexes |
+| `0014_workout_foundation` | `0013` tables plus the nine Workout foundation tables | all `0013` indexes plus the Workout library/program/template/schedule indexes |
+| `0015_workout_weekly_snapshots` | `0014` tables plus `schedule_entry_exercises`, `schedule_entry_sets` | all `0014` indexes plus the weekly snapshot indexes |
+| `0016_workout_integrity` | same as `0015` | adds `source_template_exercise_id` indexes and the unique weekly source mapping |
+| `0017_workout_sessions` | same as `0016` plus `workout_sessions`, `workout_session_exercises`, `workout_session_sets` | all `0016` indexes plus session/history indexes |
+| `0018_session_integrity` | same as `0017` | adds session fingerprint columns, operation-key uniqueness and one-active-session index |
 
 A `0002` backup legitimately does **not** contain
 `uq_focus_sessions_user_client`: that index is added by
 `0004_focus_session_client_id`. Restoring a `0002` backup leaves the database at
-`0002`; it does not apply `0003` or `0004`. Plan and approve migrations
-separately after the restore.
+`0002`; it does not apply `0003` or later migrations. Plan and approve migrations
+separately after the restore. The same rule applies to every recorded revision:
+the backup is verified against its own schema contract, never against the
+current head.
 
 If `EXPECTED_ALEMBIC_HEAD` is set, the restored revision must also match it.
 Unknown, missing or ambiguous revisions, missing required tables and missing
 required indexes all fail the restore verification with a non-zero exit code.
+
+At `0016_workout_integrity` the verifier additionally inspects PostgreSQL
+catalogs for Workout column types/nullability, primary keys, foreign-key
+`ON DELETE` actions, named CHECK expressions and index columns/uniqueness/
+predicates. At `0018_session_integrity` the same structural checks cover the
+session, session-exercise and session-set tables, including the one-active
+partial index and operation-key uniqueness. Older revisions keep the documented
+table/index contract.
 
 ## 4. Verify data in the temporary database
 

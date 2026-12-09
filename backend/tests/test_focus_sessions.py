@@ -34,7 +34,7 @@ from sqlalchemy.orm import sessionmaker  # noqa: E402
 
 import app.api.focus as focus_api  # noqa: E402
 from app.api.focus import SessionInput, create_session  # noqa: E402
-from app.database import get_db  # noqa: E402
+from app.database import enable_sqlite_foreign_keys, get_db  # noqa: E402
 from app.dependencies.auth import current_user  # noqa: E402
 from app.main import app  # noqa: E402
 from app.models.models import FocusSession, User  # noqa: E402
@@ -66,6 +66,7 @@ def database(tmp_path_factory):
     assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
 
     engine = create_engine(url, connect_args={"check_same_thread": False})
+    enable_sqlite_foreign_keys(engine)
     SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
     try:
         yield engine, SessionLocal

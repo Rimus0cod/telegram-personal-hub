@@ -27,7 +27,7 @@ os.environ.setdefault(
     f"sqlite:///{(Path(tempfile.mkdtemp(prefix='hub-51-import-')) / 'unused.db').as_posix()}",
 )
 
-from app.database import get_db  # noqa: E402
+from app.database import enable_sqlite_foreign_keys, get_db  # noqa: E402
 from app.dependencies.auth import current_user  # noqa: E402
 from app.main import app as fastapi_app  # noqa: E402
 from app.models.models import User  # noqa: E402
@@ -59,6 +59,7 @@ def sqlite_engine(tmp_path_factory):
         url,
         connect_args={"check_same_thread": False, "timeout": 30},
     )
+    enable_sqlite_foreign_keys(engine)
     try:
         yield engine
     finally:

@@ -1,7 +1,6 @@
 from logging.config import fileConfig
 from alembic import context
-from sqlalchemy import engine_from_config, pool
-from app.database import Base
+from app.database import Base, create_migration_engine
 from app.core.config import DATABASE_URL
 from app.core.migration_lock import migration_lock
 from app.models import models  # noqa: F401
@@ -19,7 +18,7 @@ def run_migrations_offline():
     with context.begin_transaction(): context.run_migrations()
 
 def run_migrations_online():
-    connectable = engine_from_config(config.get_section(config.config_ini_section), prefix="sqlalchemy.", poolclass=pool.NullPool)
+    connectable = create_migration_engine(config.get_section(config.config_ini_section))
     # Use a dedicated connection for the advisory lock so the lock's implicit
     # transaction cannot interfere with Alembic's migration transaction.
     with connectable.connect() as lock_connection:

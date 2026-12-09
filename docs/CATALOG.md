@@ -493,7 +493,7 @@ Merge the records from those three JSON arrays in Foundation → SR Legacy → F
 
 Verified against disposable PostgreSQL 16.15 and 18.6 databases (all migrations `0001`–`0007`) and on SQLite:
 
-- Alembic head is `0009_recipe_composition`; child tables, nullable nutrient columns, unique indexes and `ON DELETE CASCADE`/`SET NULL` foreign keys match the migrations.
+- Alembic head is `0018_session_integrity`; child tables, nullable nutrient columns, unique indexes and `ON DELETE CASCADE`/`SET NULL` foreign keys match the migrations. The Nutrition-specific contract is unchanged by the Workout migrations.
 - `0007_catalog_cleanup` drops the three duplicate `food_id` indexes and replaces the misleading `builtin` licence label; no catalog, diary or source row is deleted.
 - `0008_multilingual_search` adds `food_search_terms` and `community_foods.normalized_name`, backfills both and creates the `pg_trgm` GIN index when available.
 - Stage 6.7 pilot: 60 foods, 180 translations, 24 aliases, 60 profiles, 60 servings; repeated commit skips all 60.

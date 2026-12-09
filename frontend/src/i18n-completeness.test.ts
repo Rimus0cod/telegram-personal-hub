@@ -2,6 +2,20 @@ import { describe, expect, it } from 'vitest';
 import { en, uk, validationEn, validationRu, validationUk } from './i18n-messages';
 import { CATEGORY_TRANSLATIONS } from './category-i18n';
 import { FOCUS_MODES } from './focus/modes';
+import { WORKOUT_SECTIONS } from './workout/WorkoutHome';
+import {
+  DAY_OF_WEEK_LABELS,
+  DAY_OF_WEEK_SHORT_LABELS,
+  EQUIPMENT_LABELS,
+  EXERCISE_SCOPE_LABELS,
+  MOVEMENT_TYPE_LABELS,
+  MUSCLE_GROUP_LABELS,
+  PROGRAM_STATUS_LABELS,
+  SESSION_EXERCISE_STATUS_LABELS,
+  SESSION_STATUS_LABELS,
+  SET_TYPE_LABELS,
+  WEEK_TYPE_LABELS,
+} from './workout/labels';
 
 // Vite loads the component sources as raw strings, so the completeness check
 // needs no Node-only imports and still runs under `tsc -b`.
@@ -92,6 +106,35 @@ describe('translation completeness', () => {
     for (const [key, value] of Object.entries(CATEGORY_TRANSLATIONS)) {
       expect(value.uk.trim(), `uk:${key}`).not.toBe('');
       expect(value.en.trim(), `en:${key}`).not.toBe('');
+    }
+  });
+
+  it('covers every Workout section label', () => {
+    for (const section of WORKOUT_SECTIONS) {
+      expect(uk[section.label], `uk:${section.label}`).toBeTruthy();
+      expect(en[section.label], `en:${section.label}`).toBeTruthy();
+    }
+  });
+
+  it('covers every Workout domain label map', () => {
+    const maps = [
+      MUSCLE_GROUP_LABELS,
+      EQUIPMENT_LABELS,
+      MOVEMENT_TYPE_LABELS,
+      PROGRAM_STATUS_LABELS,
+      WEEK_TYPE_LABELS,
+      SET_TYPE_LABELS,
+      SESSION_STATUS_LABELS,
+      SESSION_EXERCISE_STATUS_LABELS,
+      EXERCISE_SCOPE_LABELS,
+      DAY_OF_WEEK_LABELS,
+      DAY_OF_WEEK_SHORT_LABELS,
+    ];
+    for (const map of maps) {
+      for (const label of Object.values(map)) {
+        expect(uk[label], `uk:${label}`).toBeTruthy();
+        expect(en[label], `en:${label}`).toBeTruthy();
+      }
     }
   });
 });

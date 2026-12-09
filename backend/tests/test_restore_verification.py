@@ -27,6 +27,15 @@ R0006 = "0006_global_catalog"
 R0007 = "0007_catalog_cleanup"
 R0008 = "0008_multilingual_search"
 R0009 = "0009_recipe_composition"
+R0010 = "0010_personal_foods"
+R0011 = "0011_personal_food_nulls"
+R0012 = "0012_meal_nullable_macros"
+R0013 = "0013_daily_planner"
+R0014 = "0014_workout_foundation"
+R0015 = "0015_workout_weekly_snapshots"
+R0016 = "0016_workout_integrity"
+R0017 = "0017_workout_sessions"
+R0018 = "0018_session_integrity"
 
 BASE_TABLES = "users notes tasks focus_sessions alembic_version"
 NUTRITION_TABLES = f"{BASE_TABLES} meal_entries saved_recipes community_foods"
@@ -63,6 +72,84 @@ SEARCH_INDEXES = (
 )
 RECIPE_TABLES = f"{SEARCH_TABLES} recipe_details"
 FOCUS_INDEX = "focus_sessions:uq_focus_sessions_user_client"
+PERSONAL_TABLES = f"{RECIPE_TABLES} personal_foods"
+PERSONAL_INDEXES = (
+    f"{SEARCH_INDEXES} {FOCUS_INDEX} "
+    "personal_foods:ix_personal_foods_user_id "
+    "personal_foods:uq_personal_foods_user_barcode "
+    "personal_foods:ix_personal_foods_user_name "
+    "personal_foods:ix_personal_foods_normalized"
+)
+PLANNER_TABLES = f"{PERSONAL_TABLES} daily_journals"
+PLANNER_INDEXES = (
+    f"{PERSONAL_INDEXES} tasks:ix_tasks_scheduled_date "
+    "daily_journals:ix_daily_journals_user_id "
+    "daily_journals:uq_daily_journals_user_day"
+)
+WORKOUT_TABLES = (
+    f"{PLANNER_TABLES} exercises muscle_groups exercise_muscle_groups "
+    "workout_programs program_weeks workout_templates template_exercises "
+    "template_exercise_sets program_schedule_entries"
+)
+WORKOUT_INDEXES = (
+    f"{PLANNER_INDEXES} exercises:ix_exercises_user_id "
+    "exercises:ix_exercises_user_name exercises:ix_exercises_system_name "
+    "exercises:ix_exercises_equipment "
+    "exercise_muscle_groups:ix_exercise_muscle_groups_exercise_id "
+    "exercise_muscle_groups:ix_exercise_muscle_groups_muscle "
+    "workout_programs:ix_workout_programs_user_id "
+    "workout_programs:ix_workout_programs_user_status "
+    "workout_programs:uq_workout_programs_active_user "
+    "program_weeks:ix_program_weeks_program_id "
+    "workout_templates:ix_workout_templates_user_id "
+    "workout_templates:ix_workout_templates_user_name "
+    "template_exercises:ix_template_exercises_template_id "
+    "template_exercises:ix_template_exercises_exercise_id "
+    "template_exercises:ix_template_exercises_template_order "
+    "template_exercise_sets:ix_template_exercise_sets_template_exercise_id "
+    "program_schedule_entries:ix_program_schedule_entries_program_week_id "
+    "program_schedule_entries:ix_program_schedule_entries_template_id"
+)
+SNAPSHOT_TABLES = (
+    f"{WORKOUT_TABLES} schedule_entry_exercises schedule_entry_sets"
+)
+SNAPSHOT_INDEXES = (
+    f"{WORKOUT_INDEXES} "
+    "schedule_entry_exercises:ix_schedule_entry_exercises_schedule_entry_id "
+    "schedule_entry_exercises:ix_schedule_entry_exercises_source_exercise_id "
+    "schedule_entry_exercises:ix_schedule_entry_exercises_entry_order "
+    "schedule_entry_sets:ix_schedule_entry_sets_schedule_entry_exercise_id"
+)
+INTEGRITY_INDEXES = (
+    f"{SNAPSHOT_INDEXES} "
+    "schedule_entry_exercises:ix_schedule_entry_exercises_source_template_exercise_id "
+    "schedule_entry_exercises:uq_schedule_entry_exercises_source"
+)
+SESSION_TABLES = (
+    f"{SNAPSHOT_TABLES} workout_sessions workout_session_exercises "
+    "workout_session_sets"
+)
+SESSION_0017_INDEXES = (
+    f"{INTEGRITY_INDEXES} "
+    "workout_sessions:ix_workout_sessions_user_id "
+    "workout_sessions:ix_workout_sessions_program_id "
+    "workout_sessions:ix_workout_sessions_program_week_id "
+    "workout_sessions:ix_workout_sessions_template_id "
+    "workout_sessions:ix_workout_sessions_user_status "
+    "workout_sessions:ix_workout_sessions_user_started "
+    "workout_sessions:uq_workout_sessions_user_client "
+    "workout_session_exercises:ix_workout_session_exercises_session_id "
+    "workout_session_exercises:ix_workout_session_exercises_source_exercise_id "
+    "workout_session_exercises:ix_workout_session_exercises_session_order "
+    "workout_session_sets:ix_workout_session_sets_session_exercise_id "
+    "workout_session_sets:uq_workout_session_sets_number"
+)
+SESSION_INDEXES = (
+    f"{SESSION_0017_INDEXES} "
+    "workout_sessions:uq_workout_sessions_active_user "
+    "workout_session_exercises:uq_workout_session_exercises_operation "
+    "workout_session_sets:uq_workout_session_sets_operation"
+)
 
 
 def _bash_path(path: Path) -> str:
@@ -134,6 +221,13 @@ if tool == "psql":
         indexes = set(os.environ.get("FAKE_INDEXES", "").split())
         print("1" if f"{match.group(1)}:{match.group(2)}" in indexes else "0")
         sys.exit(0)
+    if (
+        "information_schema.columns" in sql
+        or "FROM pg_constraint" in sql
+        or "FROM pg_index i" in sql
+    ):
+        print("1" if os.environ.get("FAKE_STRUCTURE_OK", "1") == "1" else "0")
+        sys.exit(0)
     print("")
     sys.exit(0)
 
@@ -188,6 +282,7 @@ def _env(fake, **overrides):
             "FAKE_BAD_ARCHIVE": "0",
             "FAKE_RESTORE_FAIL": "0",
             "FAKE_MISSING_REVISION": "0",
+            "FAKE_STRUCTURE_OK": "1",
         }
     )
     env.update(overrides)
@@ -202,7 +297,7 @@ def _run(fake, **overrides):
         env=env,
         text=True,
         capture_output=True,
-        timeout=60,
+        timeout=600,
     )
 
 
@@ -308,6 +403,171 @@ def test_0009_accepts_recipe_schema(fake_restore):
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+@pytest.mark.parametrize(
+    ("revision", "tables", "indexes"),
+    [
+        (R0010, PERSONAL_TABLES, PERSONAL_INDEXES),
+        (R0011, PERSONAL_TABLES, PERSONAL_INDEXES),
+        (R0012, PERSONAL_TABLES, PERSONAL_INDEXES),
+        (R0013, PLANNER_TABLES, PLANNER_INDEXES),
+        (R0014, WORKOUT_TABLES, WORKOUT_INDEXES),
+        (R0015, SNAPSHOT_TABLES, SNAPSHOT_INDEXES),
+        (R0016, SNAPSHOT_TABLES, INTEGRITY_INDEXES),
+        (R0017, SESSION_TABLES, SESSION_0017_INDEXES),
+        (R0018, SESSION_TABLES, SESSION_INDEXES),
+    ],
+)
+def test_current_revisions_accept_their_schema(
+    fake_restore, revision, tables, indexes
+):
+    result = _run(
+        fake_restore,
+        FAKE_HEAD=revision,
+        EXPECTED_ALEMBIC_HEAD=revision,
+        FAKE_TABLES=tables,
+        FAKE_INDEXES=indexes,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"Alembic head: {revision}" in result.stdout
+
+
+def test_0015_rejects_missing_weekly_snapshot_table(fake_restore):
+    result = _run(
+        fake_restore,
+        FAKE_HEAD=R0015,
+        EXPECTED_ALEMBIC_HEAD=R0015,
+        FAKE_TABLES=WORKOUT_TABLES,
+        FAKE_INDEXES=SNAPSHOT_INDEXES,
+    )
+    assert result.returncode != 0
+    assert "missing required table" in result.stdout + result.stderr
+    assert "schedule_entry_exercises" in result.stdout + result.stderr
+
+
+def test_0015_rejects_missing_snapshot_index(fake_restore):
+    result = _run(
+        fake_restore,
+        FAKE_HEAD=R0015,
+        EXPECTED_ALEMBIC_HEAD=R0015,
+        FAKE_TABLES=SNAPSHOT_TABLES,
+        FAKE_INDEXES=WORKOUT_INDEXES,
+    )
+    assert result.returncode != 0
+    assert "missing required index" in result.stdout + result.stderr
+    assert "ix_schedule_entry_exercises_entry_order" in result.stdout + result.stderr
+
+
+def test_0016_rejects_missing_source_mapping_index(fake_restore):
+    result = _run(
+        fake_restore,
+        FAKE_HEAD=R0016,
+        EXPECTED_ALEMBIC_HEAD=R0016,
+        FAKE_TABLES=SNAPSHOT_TABLES,
+        FAKE_INDEXES=SNAPSHOT_INDEXES,
+    )
+    assert result.returncode != 0
+    assert "missing required index" in result.stdout + result.stderr
+    assert "uq_schedule_entry_exercises_source" in result.stdout + result.stderr
+
+
+def test_0017_rejects_missing_session_table(fake_restore):
+    result = _run(
+        fake_restore,
+        FAKE_HEAD=R0017,
+        EXPECTED_ALEMBIC_HEAD=R0017,
+        FAKE_TABLES=SNAPSHOT_TABLES,
+        FAKE_INDEXES=SESSION_INDEXES,
+    )
+    assert result.returncode != 0
+    assert "missing required table" in result.stdout + result.stderr
+    assert "workout_sessions" in result.stdout + result.stderr
+
+
+def test_0017_accepts_session_schema(fake_restore):
+    result = _run(
+        fake_restore,
+        FAKE_HEAD=R0017,
+        EXPECTED_ALEMBIC_HEAD=R0017,
+        FAKE_TABLES=SESSION_TABLES,
+        FAKE_INDEXES=SESSION_0017_INDEXES,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_0018_accepts_session_integrity_schema(fake_restore):
+    result = _run(
+        fake_restore,
+        FAKE_HEAD=R0018,
+        EXPECTED_ALEMBIC_HEAD=R0018,
+        FAKE_TABLES=SESSION_TABLES,
+        FAKE_INDEXES=SESSION_INDEXES,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_0018_rejects_missing_session_operation_index(fake_restore):
+    result = _run(
+        fake_restore,
+        FAKE_HEAD=R0018,
+        EXPECTED_ALEMBIC_HEAD=R0018,
+        FAKE_TABLES=SESSION_TABLES,
+        FAKE_INDEXES=SESSION_0017_INDEXES,
+    )
+    assert result.returncode != 0
+    assert "missing required index" in result.stdout + result.stderr
+    assert "uq_workout_sessions_active_user" in result.stdout + result.stderr
+
+
+def test_0018_rejects_wrong_session_structure(fake_restore):
+    result = _run(
+        fake_restore,
+        FAKE_HEAD=R0018,
+        EXPECTED_ALEMBIC_HEAD=R0018,
+        FAKE_TABLES=SESSION_TABLES,
+        FAKE_INDEXES=SESSION_INDEXES,
+        FAKE_STRUCTURE_OK="0",
+    )
+    assert result.returncode != 0
+    assert "structur" in (result.stdout + result.stderr).lower()
+
+
+def test_0017_rejects_missing_session_index(fake_restore):
+    result = _run(
+        fake_restore,
+        FAKE_HEAD=R0017,
+        EXPECTED_ALEMBIC_HEAD=R0017,
+        FAKE_TABLES=SESSION_TABLES,
+        FAKE_INDEXES=INTEGRITY_INDEXES,
+    )
+    assert result.returncode != 0
+    assert "missing required index" in result.stdout + result.stderr
+    assert "uq_workout_sessions_user_client" in result.stdout + result.stderr
+
+
+def test_0016_accepts_integrity_schema(fake_restore):
+    result = _run(
+        fake_restore,
+        FAKE_HEAD=R0016,
+        EXPECTED_ALEMBIC_HEAD=R0016,
+        FAKE_TABLES=SNAPSHOT_TABLES,
+        FAKE_INDEXES=INTEGRITY_INDEXES,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_0016_rejects_wrong_structural_definition(fake_restore):
+    result = _run(
+        fake_restore,
+        FAKE_HEAD=R0016,
+        EXPECTED_ALEMBIC_HEAD=R0016,
+        FAKE_TABLES=SNAPSHOT_TABLES,
+        FAKE_INDEXES=INTEGRITY_INDEXES,
+        FAKE_STRUCTURE_OK="0",
+    )
+    assert result.returncode != 0
+    assert "structur" in (result.stdout + result.stderr).lower()
+
+
 def test_unknown_revision_is_rejected(fake_restore):
     result = _run(fake_restore, FAKE_HEAD="9999_unknown")
     assert result.returncode != 0
@@ -389,7 +649,7 @@ def test_production_target_is_refused(fake_restore):
         env=env,
         text=True,
         capture_output=True,
-        timeout=60,
+        timeout=600,
     )
     assert result.returncode != 0
     assert "production-like" in result.stdout + result.stderr

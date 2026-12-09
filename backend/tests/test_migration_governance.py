@@ -32,7 +32,18 @@ FROZEN_REVISIONS = {
     "0007_catalog_cleanup.py": "9d42422945414cfc38e3a86b76ae1a3cd01efc4d0d82141d6ebd201e1427f45c",
     "0008_multilingual_search.py": "2934956a075845bf67d4f8ef81cdb176f68a0f103c44b2b77384949ea7bf8214",
     "0009_recipe_composition.py": "72ef1b6598ea6f9556005065b3638edf0e02f982b9b8400d5c93277439a21ba5",
+    "0010_personal_foods.py": "823d3f55d1db45eef5e88f359b336d8a7ef532032d5063d2dd895a484a4bd10c",
+    "0011_personal_food_nullable_macros.py": "63f6ef5a80d58f073939c33f497f7295dd22a7f5b71f1ec4464776614cc61099",
+    "0012_meal_nullable_macros.py": "b33b5dac1b253cdd32bacbcffaff6e21afa73f451fb56e035caa56a4a8b7c2da",
+    "0013_daily_planner.py": "746dafd68685cbe60da7e2b57afec52e553a4d0627fb730dc4db4b4db407be06",
+    "0014_workout_foundation.py": "9447ae4ac9e682b50d8118225f9c32bb1eab3400fa9d5f3855f20f0db138990a",
+    "0015_workout_weekly_snapshots.py": "7bc642b459385822d2e5907b68c57c896f4c5b19e72002485ef1a8ca644040d4",
+    "0016_workout_integrity.py": "77df9655676c276b9ef4b5028afcf6443ac2dce0c1977bb505728f569efb2617",
+    "0017_workout_sessions.py": "4ba19486bd442aa5b6a239f31d92ff17552b2c1ef2ae0a2446e61fc2a028c44c",
+    "0018_session_integrity.py": "8493e5bd45109fc08484da59eff0b4b509acc277a14e24723cf4dbdb225ce8e4",
 }
+
+LATEST_REVISION = "0018_session_integrity"
 
 EXPECTED_CHAIN = {
     "0001_initial": None,
@@ -44,6 +55,15 @@ EXPECTED_CHAIN = {
     "0007_catalog_cleanup": "0006_global_catalog",
     "0008_multilingual_search": "0007_catalog_cleanup",
     "0009_recipe_composition": "0008_multilingual_search",
+    "0010_personal_foods": "0009_recipe_composition",
+    "0011_personal_food_nulls": "0010_personal_foods",
+    "0012_meal_nullable_macros": "0011_personal_food_nulls",
+    "0013_daily_planner": "0012_meal_nullable_macros",
+    "0014_workout_foundation": "0013_daily_planner",
+    "0015_workout_weekly_snapshots": "0014_workout_foundation",
+    "0016_workout_integrity": "0015_workout_weekly_snapshots",
+    "0017_workout_sessions": "0016_workout_integrity",
+    "0018_session_integrity": "0017_workout_sessions",
 }
 
 
@@ -62,7 +82,7 @@ def test_published_migrations_are_frozen():
 
 def test_exactly_one_head_and_a_linear_chain():
     script = _script_directory()
-    assert script.get_heads() == ["0009_recipe_composition"]
+    assert script.get_heads() == [LATEST_REVISION]
 
     revisions = {revision.revision: revision.down_revision for revision in script.walk_revisions()}
     assert revisions == EXPECTED_CHAIN
@@ -179,7 +199,7 @@ def test_concurrent_migrations_serialize_on_postgres():
                     text("SELECT version_num FROM alembic_version")
                 ).fetchall()
                 assert len(rows) == 1
-                assert rows[0][0] == "0009_recipe_composition"
+                assert rows[0][0] == LATEST_REVISION
         finally:
             engine.dispose()
     finally:

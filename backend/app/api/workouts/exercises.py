@@ -1,0 +1,265 @@
+"""Exercise library and muscle-group endpoints."""
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from pydantic import Field, field_validator
+from sqlalchemy import func, or_
+from sqlalchemy.orm import Session, selectinload
+
+from app.database import get_db
+from app.dependencies.auth import current_user
+from app.models.models import (
+    Exercise,
+    ExerciseMuscleGroup,
+    MuscleGroup,
+    TemplateExercise,
+    User,
+)
+
+from .common import (
+    StrictModel,
+    clean_name,
+    clean_optional,
+    commit_or_conflict,
+    exercise_out,
+    get_exercise,
+    get_owned_exercise,
+    replace_muscle_groups,
+)
+from .schemas import ExerciseListOut, ExerciseOut, MuscleGroupOut
+
+router = APIRouter()
+
+
+class ExerciseInput(StrictModel):
+    name: str = Field(min_length=1, max_length=120)
+    description: str | None = Field(default=None, max_length=4000)
+    equipment: str | None = Field(default=None, max_length=40)
+    movement_type: str | None = Field(default=None, max_length=40)
+    primary_muscle_groups: list[str] = Field(default_factory=list, max_length=20)
+    secondary_muscle_groups: list[str] = Field(default_factory=list, max_length=20)
+
+    @field_validator("name")
+    @classmethod
+    def strip_name(cls, value: str) -> str:
+        return clean_name(value)
+
+
+class ExercisePatch(StrictModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    description: str | None = Field(default=None, max_length=4000)
+    equipment: str | None = Field(default=None, max_length=40)
+    movement_type: str | None = Field(default=None, max_length=40)
+    primary_muscle_groups: list[str] | None = Field(default=None, max_length=20)
+    secondary_muscle_groups: list[str] | None = Field(default=None, max_length=20)
+
+    @field_validator("name")
+    @classmethod
+    def strip_name(cls, value: str | None) -> str | None:
+        return clean_name(value) if value is not None else None
+
+
+def _like(term: str) -> str:
+    escaped = (
+        term.strip()
+        .lower()
+        .replace("\\", "\\\\")
+        .replace("%", "\\%")
+        .replace("_", "\\_")
+    )
+    return f"%{escaped}%"
+
+
+def _reload(db: Session, user: User, exercise_id: int) -> dict:
+    # Relationship collections are cached on the identity map; drop them before
+    # serializing so a PATCH returns the new primary/secondary lists.
+    db.expire_all()
+    return exercise_out(get_exercise(db, user, exercise_id))
+
+
+@router.get("/muscle-groups", response_model=list[MuscleGroupOut])
+def list_muscle_groups(
+    db: Session = Depends(get_db),
+    _user: User = Depends(current_user),
+):
+    rows = (
+        db.query(MuscleGroup)
+        .order_by(MuscleGroup.sort_order.asc(), MuscleGroup.key.asc())
+        .all()
+    )
+    return [
+        {"key": row.key, "sort_order": row.sort_order}
+        for row in rows
+    ]
+
+
+@router.get("/exercises", response_model=ExerciseListOut)
+def list_exercises(
+    search: str | None = Query(default=None, max_length=100),
+    muscle_group: str | None = Query(default=None, max_length=40),
+    equipment: str | None = Query(default=None, max_length=40),
+    scope: str = Query(default="all", pattern="^(all|system|personal)$"),
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0, le=100000),
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+):
+    query = db.query(Exercise)
+    if scope == "system":
+        query = query.filter(Exercise.is_system.is_(True))
+    elif scope == "personal":
+        query = query.filter(Exercise.user_id == user.id)
+    else:
+        query = query.filter(
+            or_(Exercise.user_id == user.id, Exercise.is_system.is_(True))
+        )
+
+    if search and search.strip():
+        pattern = _like(search)
+        query = query.filter(
+            or_(
+                func.lower(Exercise.name).like(pattern, escape="\\"),
+                func.lower(func.coalesce(Exercise.description, "")).like(
+                    pattern, escape="\\"
+                ),
+                func.lower(func.coalesce(Exercise.equipment, "")).like(
+                    pattern, escape="\\"
+                ),
+            )
+        )
+    if equipment and equipment.strip():
+        query = query.filter(
+            func.lower(func.coalesce(Exercise.equipment, ""))
+            == equipment.strip().lower()
+        )
+    if muscle_group and muscle_group.strip():
+        key = muscle_group.strip().lower()
+        query = query.filter(
+            Exercise.muscle_groups.any(
+                ExerciseMuscleGroup.muscle_group.has(MuscleGroup.key == key)
+            )
+        )
+
+    rows = (
+        query
+        .options(
+            selectinload(Exercise.muscle_groups).selectinload(
+                ExerciseMuscleGroup.muscle_group
+            )
+        )
+        .order_by(Exercise.is_system.desc(), Exercise.name.asc())
+        .offset(offset)
+        .limit(limit + 1)
+        .all()
+    )
+    has_more = len(rows) > limit
+    return {
+        "items": [exercise_out(row) for row in rows[:limit]],
+        "limit": limit,
+        "offset": offset,
+        "has_more": has_more,
+    }
+
+
+@router.get("/exercises/{exercise_id}", response_model=ExerciseOut)
+def get_exercise_detail(
+    exercise_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+):
+    return exercise_out(get_exercise(db, user, exercise_id))
+
+
+@router.post("/exercises", status_code=201, response_model=ExerciseOut)
+def create_exercise(
+    body: ExerciseInput,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+):
+    exercise = Exercise(
+        user_id=user.id,
+        name=clean_name(body.name),
+        description=clean_optional(body.description),
+        equipment=clean_optional(body.equipment),
+        movement_type=clean_optional(body.movement_type),
+        is_system=False,
+    )
+    db.add(exercise)
+    db.flush()
+    replace_muscle_groups(
+        db,
+        exercise,
+        body.primary_muscle_groups,
+        body.secondary_muscle_groups,
+    )
+    commit_or_conflict(db, "Could not save the exercise")
+    return _reload(db, user, exercise.id)
+
+
+@router.patch("/exercises/{exercise_id}", response_model=ExerciseOut)
+def update_exercise(
+    exercise_id: int,
+    body: ExercisePatch,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+):
+    exercise = get_owned_exercise(db, user, exercise_id)
+    updates = body.model_dump(exclude_unset=True)
+    if "name" in updates and updates["name"] is None:
+        raise HTTPException(422, "name cannot be null")
+    for field in ("name", "description", "equipment", "movement_type"):
+        if field in updates:
+            value = updates[field]
+            if field != "name":
+                value = clean_optional(value)
+            setattr(exercise, field, value)
+    if (
+        "primary_muscle_groups" in updates
+        and updates["primary_muscle_groups"] is None
+    ) or (
+        "secondary_muscle_groups" in updates
+        and updates["secondary_muscle_groups"] is None
+    ):
+        raise HTTPException(422, "muscle group lists cannot be null")
+    if (
+        "primary_muscle_groups" in updates
+        or "secondary_muscle_groups" in updates
+    ):
+        primary = updates.get("primary_muscle_groups")
+        secondary = updates.get("secondary_muscle_groups")
+        if primary is None:
+            primary = [
+                link.muscle_group.key
+                for link in exercise.muscle_groups
+                if link.role == "primary" and link.muscle_group is not None
+            ]
+        if secondary is None:
+            secondary = [
+                link.muscle_group.key
+                for link in exercise.muscle_groups
+                if link.role == "secondary" and link.muscle_group is not None
+            ]
+        replace_muscle_groups(db, exercise, primary, secondary)
+    commit_or_conflict(db, "Could not update the exercise")
+    return _reload(db, user, exercise_id)
+
+
+@router.delete("/exercises/{exercise_id}", status_code=204)
+def delete_exercise(
+    exercise_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+):
+    exercise = get_owned_exercise(db, user, exercise_id)
+    used = (
+        db.query(TemplateExercise.id)
+        .filter(TemplateExercise.exercise_id == exercise.id)
+        .first()
+    )
+    if used is not None:
+        raise HTTPException(
+            409,
+            "Exercise is used by a template. Remove it from the template first.",
+        )
+    db.delete(exercise)
+    db.commit()
+    return Response(status_code=204)
