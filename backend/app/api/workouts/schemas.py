@@ -208,6 +208,7 @@ class SessionSummaryOut(BaseModel):
     completed_sets: int
     planned_volume: float
     actual_volume: float
+    unknown_planned_sets: int
     unknown_actual_sets: int
     created_at: datetime
     updated_at: datetime
@@ -222,3 +223,22 @@ class SessionListOut(BaseModel):
     limit: int
     offset: int
     has_more: bool
+
+
+class LatestCompletedSessionOut(BaseModel):
+    id: int
+    name: str
+    started_at: datetime
+    finished_at: datetime | None
+    duration_seconds: int | None
+
+
+class SessionOverviewSummaryOut(BaseModel):
+    completed_sessions: int
+    planned_working_sets: int
+    completed_working_sets: int
+    planned_volume: float
+    actual_volume: float
+    unknown_planned_sets: int
+    unknown_actual_sets: int
+    latest_completed: LatestCompletedSessionOut | None

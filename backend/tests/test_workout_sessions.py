@@ -1,13 +1,19 @@
 """Workout 1.0.2: session snapshots, actual results, finish and history."""
 
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 import threading
 import uuid
 
 import pytest
 
 from app.api.workouts.sessions import SessionInput, create_free_session
-from app.models.models import User
+from app.models.models import (
+    User,
+    WorkoutSession,
+    WorkoutSessionExercise,
+    WorkoutSessionSet,
+)
 
 PREFIX = "/api/v1/workouts"
 
@@ -628,4 +634,340 @@ def test_completed_session_metadata_is_editable_but_children_are_not(api):
         f"{PREFIX}/sessions/{session['id']}/exercises",
         json={"name": "Late", "operation_key": str(uuid.uuid4())},
     ).status_code == 409
+
+
+def test_unknown_planned_sets_semantics_across_session_endpoints(api):
+    session = _free_session(api, name="Planned Unknown Check")
+    exercise = _add_exercise(api, session["id"], name="Pull-ups")
+
+    # 1. Known working set (50 * 10 = 500) -> unknown_planned_sets = 0
+    _add_set(
+        api,
+        session["id"],
+        exercise["id"],
+        set_number=1,
+        set_type="working",
+        target_weight=50,
+        target_reps_min=10,
+        target_reps_max=10,
+    )
+    # 2. Explicit 0 weight working set -> known, NOT unknown
+    _add_set(
+        api,
+        session["id"],
+        exercise["id"],
+        set_number=2,
+        set_type="working",
+        target_weight=0,
+        target_reps_min=12,
+        target_reps_max=12,
+    )
+    # Existing validation contract: target_reps_min=0 is rejected with 422
+    invalid_reps = api.client.post(
+        f"{PREFIX}/sessions/{session['id']}/exercises/{exercise['id']}/sets",
+        json={
+            "operation_key": str(uuid.uuid4()),
+            "set_number": 99,
+            "set_type": "working",
+            "target_weight": 20,
+            "target_reps_min": 0,
+            "target_reps_max": 10,
+        },
+    )
+    assert invalid_reps.status_code == 422
+
+    # 3. Warmup set with NULL target_weight and target_reps_min -> excluded from working/unknown
+    _add_set(
+        api,
+        session["id"],
+        exercise["id"],
+        set_number=3,
+        set_type="warmup",
+        target_weight=None,
+        target_reps_min=None,
+        target_reps_max=None,
+    )
+
+    mid_detail = api.client.get(f"{PREFIX}/sessions/{session['id']}").json()
+    assert mid_detail["unknown_planned_sets"] == 0
+    assert mid_detail["working_sets"] == 2
+    assert mid_detail["planned_sets"] == 3
+    assert mid_detail["planned_volume"] == 500
+
+    # 4. Working set with target_weight=NULL -> unknown
+    _add_set(
+        api,
+        session["id"],
+        exercise["id"],
+        set_number=4,
+        set_type="working",
+        target_weight=None,
+        target_reps_min=8,
+        target_reps_max=10,
+    )
+    # 5. Working set with target_reps_min=NULL -> unknown
+    _add_set(
+        api,
+        session["id"],
+        exercise["id"],
+        set_number=5,
+        set_type="working",
+        target_weight=60,
+        target_reps_min=None,
+        target_reps_max=None,
+    )
+    # 6. Working set with both NULL -> unknown
+    _add_set(
+        api,
+        session["id"],
+        exercise["id"],
+        set_number=6,
+        set_type="drop",
+        target_weight=None,
+        target_reps_min=None,
+        target_reps_max=None,
+    )
+
+    def assert_expected_summary(payload: dict):
+        assert payload["planned_sets"] == 6
+        assert payload["working_sets"] == 5
+        assert payload["completed_sets"] == 0
+        assert payload["planned_volume"] == 500
+        assert payload["actual_volume"] == 0
+        assert payload["unknown_planned_sets"] == 3
+        assert payload["unknown_actual_sets"] == 0
+
+    # Check GET /sessions/active
+    active_resp = api.client.get(f"{PREFIX}/sessions/active")
+    assert active_resp.status_code == 200
+    assert_expected_summary(active_resp.json())
+
+    # Check GET /sessions/{session_id}
+    detail_resp = api.client.get(f"{PREFIX}/sessions/{session['id']}")
+    assert detail_resp.status_code == 200
+    assert_expected_summary(detail_resp.json())
+
+    # Check GET /sessions?status=in_progress
+    list_active = api.client.get(
+        f"{PREFIX}/sessions", params={"status": "in_progress"}
+    )
+    assert list_active.status_code == 200
+    assert_expected_summary(list_active.json()["items"][0])
+
+    # Finish session and verify in GET /sessions?status=completed
+    finished = api.client.post(f"{PREFIX}/sessions/{session['id']}/finish")
+    assert finished.status_code == 200
+    assert_expected_summary(finished.json())
+
+    list_completed = api.client.get(
+        f"{PREFIX}/sessions", params={"status": "completed"}
+    )
+    assert list_completed.status_code == 200
+    matched = [
+        item for item in list_completed.json()["items"] if item["id"] == session["id"]
+    ]
+    assert len(matched) == 1
+    assert_expected_summary(matched[0])
+
+
+def test_sessions_summary_empty_and_filtering_semantics(api):
+    # 1. Empty history + route order (/sessions/summary does not hit /{session_id})
+    empty = api.client.get(f"{PREFIX}/sessions/summary")
+    assert empty.status_code == 200, empty.text
+    assert empty.json() == {
+        "completed_sessions": 0,
+        "planned_working_sets": 0,
+        "completed_working_sets": 0,
+        "planned_volume": 0.0,
+        "actual_volume": 0.0,
+        "unknown_planned_sets": 0,
+        "unknown_actual_sets": 0,
+        "latest_completed": None,
+    }
+
+    # 2. Completed session #1: warmup + working + drop + failure + NULL vs 0 + uncompleted actual
+    s1 = _free_session(api, name="Completed One")
+    ex1 = _add_exercise(api, s1["id"], name="Bench Press")
+    # Warmup (excluded from all working counts and volumes even when completed)
+    w1 = _add_set(
+        api, s1["id"], ex1["id"],
+        set_number=1, set_type="warmup",
+        target_weight=None, target_reps_min=None, target_reps_max=None,
+    )
+    assert _complete(api, s1["id"], w1["id"], actual_reps=10, actual_weight=20).status_code == 200
+
+    # Working set: known plan (80 * 8 = 640) & known completed actual (80 * 9 = 720)
+    k1 = _add_set(
+        api, s1["id"], ex1["id"],
+        set_number=2, set_type="working",
+        target_weight=80, target_reps_min=8, target_reps_max=10,
+    )
+    assert _complete(api, s1["id"], k1["id"], actual_reps=9, actual_weight=80).status_code == 200
+
+    # Drop set: explicit 0 target_weight & explicit 0 actual_weight/actual_reps -> BOTH known (not unknown!)
+    d1 = _add_set(
+        api, s1["id"], ex1["id"],
+        set_number=3, set_type="drop",
+        target_weight=0, target_reps_min=10, target_reps_max=10,
+    )
+    assert _complete(api, s1["id"], d1["id"], actual_reps=0, actual_weight=0).status_code == 200
+
+    # Failure set: target_weight=NULL (unknown planned), completed with actual_weight=NULL (unknown actual)
+    f1 = _add_set(
+        api, s1["id"], ex1["id"],
+        set_number=4, set_type="failure",
+        target_weight=None, target_reps_min=8, target_reps_max=12,
+    )
+    assert _complete(api, s1["id"], f1["id"], actual_reps=11, actual_weight=None).status_code == 200
+
+    # Working set: target_reps_min=NULL (unknown planned), NOT completed (even with actual values set!)
+    u1 = _add_set(
+        api, s1["id"], ex1["id"],
+        set_number=5, set_type="working",
+        target_weight=60, target_reps_min=None, target_reps_max=None,
+        actual_weight=60, actual_reps=10,
+    )
+    assert u1["completed"] is False
+
+    assert api.client.post(f"{PREFIX}/sessions/{s1['id']}/finish").status_code == 200
+
+    # 3. Completed session #2: 1 known working set (100 * 5 = 500 plan, 100 * 6 = 600 actual)
+    s2 = _free_session(api, name="Completed Two")
+    ex2 = _add_exercise(api, s2["id"], name="Squat")
+    k2 = _add_set(
+        api, s2["id"], ex2["id"],
+        set_number=1, set_type="working",
+        target_weight=100, target_reps_min=5, target_reps_max=5,
+    )
+    assert _complete(api, s2["id"], k2["id"], actual_reps=6, actual_weight=100).status_code == 200
+    assert api.client.post(f"{PREFIX}/sessions/{s2['id']}/finish").status_code == 200
+
+    # 4. Abandoned session (must be excluded)
+    abandoned = _free_session(api, name="Abandoned Session")
+    ex_ab = _add_exercise(api, abandoned["id"], name="Row")
+    ab_set = _add_set(
+        api, abandoned["id"], ex_ab["id"],
+        set_number=1, set_type="working",
+        target_weight=50, target_reps_min=10, target_reps_max=10,
+    )
+    assert _complete(api, abandoned["id"], ab_set["id"], actual_reps=10, actual_weight=50).status_code == 200
+    assert api.client.post(f"{PREFIX}/sessions/{abandoned['id']}/abandon").status_code == 200
+
+    # 5. In-progress session (must be excluded)
+    active = _free_session(api, name="Active Session")
+    ex_act = _add_exercise(api, active["id"], name="Deadlift")
+    act_set = _add_set(
+        api, active["id"], ex_act["id"],
+        set_number=1, set_type="working",
+        target_weight=120, target_reps_min=5, target_reps_max=5,
+    )
+    assert _complete(api, active["id"], act_set["id"], actual_reps=5, actual_weight=120).status_code == 200
+
+    # 6. User 2 completed session (must NOT leak into User 1 summary)
+    api.holder["user"] = api.user2
+    try:
+        other = _free_session(api, name="User2 Session")
+        ex_other = _add_exercise(api, other["id"], name="Press")
+        other_set = _add_set(
+            api, other["id"], ex_other["id"],
+            set_number=1, set_type="working",
+            target_weight=90, target_reps_min=5, target_reps_max=5,
+        )
+        assert _complete(api, other["id"], other_set["id"], actual_reps=5, actual_weight=90).status_code == 200
+        assert api.client.post(f"{PREFIX}/sessions/{other['id']}/finish").status_code == 200
+    finally:
+        api.holder["user"] = api.user1
+
+    resp = api.client.get(f"{PREFIX}/sessions/summary")
+    assert resp.status_code == 200, resp.text
+    summary = resp.json()
+    assert summary["completed_sessions"] == 2
+    assert summary["planned_working_sets"] == 5  # 4 in s1 + 1 in s2 (warmup excluded)
+    assert summary["completed_working_sets"] == 4  # 3 in s1 + 1 in s2
+    assert summary["planned_volume"] == 1140.0  # 640 + 0 + 500
+    assert summary["actual_volume"] == 1320.0  # 720 + 0 + 600 (uncompleted u1 excluded)
+    assert summary["unknown_planned_sets"] == 2  # f1 + u1
+    assert summary["unknown_actual_sets"] == 1  # f1 only
+    assert summary["latest_completed"] is not None
+    assert summary["latest_completed"]["id"] == s2["id"]
+    assert summary["latest_completed"]["name"] == "Completed Two"
+    assert summary["latest_completed"]["finished_at"] is not None
+    assert summary["latest_completed"]["duration_seconds"] is not None
+
+
+def test_sessions_summary_aggregates_more_than_50_sessions(api):
+    # Insert 55 completed sessions for user1 with strictly increasing started_at
+    # and 10 completed sessions for user2 to verify both >50 completeness and isolation.
+    base = datetime(2026, 1, 1, 10, 0, tzinfo=timezone.utc)
+    db = api.Session()
+    try:
+        latest_id = None
+        for idx in range(55):
+            started = base + timedelta(days=idx)
+            ws = WorkoutSession(
+                user_id=api.user1.id,
+                name=f"Completed #{idx + 1}",
+                status="completed",
+                started_at=started,
+                finished_at=started + timedelta(minutes=45),
+                duration_seconds=2700,
+                client_id=str(uuid.uuid4()),
+            )
+            db.add(ws)
+            db.flush()
+            ex = WorkoutSessionExercise(
+                session_id=ws.id,
+                exercise_name_snapshot="Press",
+                sort_order=1,
+                status="completed",
+                operation_key=str(uuid.uuid4()),
+            )
+            db.add(ex)
+            db.flush()
+            db.add(
+                WorkoutSessionSet(
+                    session_exercise_id=ex.id,
+                    set_number=1,
+                    set_type="working",
+                    target_reps_min=10,
+                    target_reps_max=10,
+                    target_weight=50.0,
+                    actual_reps=10,
+                    actual_weight=50.0,
+                    completed=True,
+                    completed_at=started + timedelta(minutes=10),
+                    operation_key=str(uuid.uuid4()),
+                )
+            )
+            latest_id = ws.id
+
+        for idx in range(10):
+            started = base + timedelta(days=100 + idx)
+            ws2 = WorkoutSession(
+                user_id=api.user2.id,
+                name=f"User2 #{idx + 1}",
+                status="completed",
+                started_at=started,
+                finished_at=started + timedelta(minutes=30),
+                duration_seconds=1800,
+                client_id=str(uuid.uuid4()),
+            )
+            db.add(ws2)
+        db.commit()
+    finally:
+        db.close()
+
+    resp = api.client.get(f"{PREFIX}/sessions/summary")
+    assert resp.status_code == 200, resp.text
+    summary = resp.json()
+    assert summary["completed_sessions"] == 55
+    assert summary["planned_working_sets"] == 55
+    assert summary["completed_working_sets"] == 55
+    assert summary["planned_volume"] == 55 * 500.0
+    assert summary["actual_volume"] == 55 * 500.0
+    assert summary["unknown_planned_sets"] == 0
+    assert summary["unknown_actual_sets"] == 0
+    assert summary["latest_completed"]["id"] == latest_id
+    assert summary["latest_completed"]["name"] == "Completed #55"
+    assert summary["latest_completed"]["duration_seconds"] == 2700
 

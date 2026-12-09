@@ -17,6 +17,7 @@ import {
   getScheduleEntryDetail,
   getSessionDetail,
   getSessionHistory,
+  getSessionsSummary,
   getTemplateDetail,
   listExercises,
   listMuscleGroups,
@@ -65,8 +66,11 @@ describe('workout API wrappers', () => {
     await getActiveSession();
     expect(fetchMock.mock.calls[0][0]).toBe('/api/v1/workouts/sessions/active');
 
+    await getSessionsSummary();
+    expect(fetchMock.mock.calls[1][0]).toBe('/api/v1/workouts/sessions/summary');
+
     await getSessionDetail(17);
-    expect(fetchMock.mock.calls[1][0]).toBe('/api/v1/workouts/sessions/17');
+    expect(fetchMock.mock.calls[2][0]).toBe('/api/v1/workouts/sessions/17');
 
     await getSessionHistory({
       status: 'completed',
@@ -75,7 +79,7 @@ describe('workout API wrappers', () => {
       limit: 20,
       offset: 40,
     });
-    expect(fetchMock.mock.calls[2][0]).toBe(
+    expect(fetchMock.mock.calls[3][0]).toBe(
       '/api/v1/workouts/sessions?status=completed&program_id=3&date_from=2026-12-01&limit=20&offset=40',
     );
   });

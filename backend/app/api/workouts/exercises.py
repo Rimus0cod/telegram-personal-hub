@@ -146,7 +146,7 @@ def list_exercises(
                 ExerciseMuscleGroup.muscle_group
             )
         )
-        .order_by(Exercise.is_system.desc(), Exercise.name.asc())
+        .order_by(Exercise.is_system.desc(), Exercise.name.asc(), Exercise.id.asc())
         .offset(offset)
         .limit(limit + 1)
         .all()

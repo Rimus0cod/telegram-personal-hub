@@ -1384,8 +1384,28 @@ def test_openapi_exposes_workout_response_schemas():
         "ScheduleEntryOut",
         "ScheduleEntryDetailOut",
         "ScheduleOut",
+        "SessionSummaryOut",
+        "SessionOut",
+        "SessionListOut",
+        "LatestCompletedSessionOut",
+        "SessionOverviewSummaryOut",
     ):
         assert name in components, name
+
+    assert (
+        components["SessionSummaryOut"]["properties"]["unknown_planned_sets"]["type"]
+        == "integer"
+    )
+    assert (
+        components["SessionOut"]["properties"]["unknown_planned_sets"]["type"]
+        == "integer"
+    )
+    summary_route = schema["paths"]["/api/v1/workouts/sessions/summary"]["get"][
+        "responses"
+    ]
+    assert summary_route["200"]["content"]["application/json"]["schema"][
+        "$ref"
+    ].endswith("/SessionOverviewSummaryOut")
 
     exercises = schema["paths"]["/api/v1/workouts/exercises"]["get"]["responses"]
     assert exercises["200"]["content"]["application/json"]["schema"]["$ref"].endswith(
@@ -1397,4 +1417,61 @@ def test_openapi_exposes_workout_response_schemas():
     assert schedule["200"]["content"]["application/json"]["schema"]["$ref"].endswith(
         "/ScheduleEntryDetailOut"
     )
+
+
+def test_exercise_pagination_tie_breaker_is_stable_for_duplicate_names(api):
+    duplicate_name = _name("Duplicate Press")
+    created_ids = []
+    for index in range(4):
+        response = api.client.post(
+            f"{PREFIX}/exercises",
+            json={
+                "name": duplicate_name,
+                "description": f"Variant {index}",
+                "equipment": "dumbbell",
+                "movement_type": "horizontal_push",
+                "primary_muscle_groups": ["chest"],
+            },
+        )
+        assert response.status_code == 201, response.text
+        created_ids.append(response.json()["id"])
+
+    assert created_ids == sorted(created_ids)
+
+    def collect_all(limit: int, **extra_params):
+        collected = []
+        offset = 0
+        while True:
+            response = api.client.get(
+                f"{PREFIX}/exercises",
+                params={"limit": limit, "offset": offset, **extra_params},
+            )
+            assert response.status_code == 200, response.text
+            payload = response.json()
+            collected.extend(payload["items"])
+            if not payload["has_more"]:
+                break
+            offset += limit
+        return collected
+
+    # Paginate with limit=1 and limit=2 under search + muscle_group + equipment + scope=personal
+    filter_params = {
+        "search": duplicate_name,
+        "muscle_group": "chest",
+        "equipment": "dumbbell",
+        "scope": "personal",
+    }
+    page_by_1 = collect_all(1, **filter_params)
+    page_by_2 = collect_all(2, **filter_params)
+
+    ids_by_1 = [item["id"] for item in page_by_1]
+    ids_by_2 = [item["id"] for item in page_by_2]
+    assert ids_by_1 == created_ids
+    assert ids_by_2 == created_ids
+    assert len(set(ids_by_1)) == 4
+
+    # Under scope=all, system exercises remain ordered before personal exercises,
+    # and duplicate personal names remain strictly ordered by id ascending.
+    all_items = collect_all(2, search=duplicate_name, scope="all")
+    assert [item["id"] for item in all_items] == created_ids
 

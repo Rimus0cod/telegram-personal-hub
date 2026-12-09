@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { ArrowLeft, CheckCircle2, ChevronRight, Circle, History } from 'lucide-react';
 import { friendlyError } from '../i18n';
@@ -11,7 +11,8 @@ import {
   formatRestSeconds,
   formatRir,
   formatRpe,
-  formatVolume,
+  formatSessionPlannedVolume,
+  formatVolumeSummary,
   formatWeight,
 } from './format';
 import {
@@ -25,6 +26,8 @@ import type { SessionHistoryStatusFilter, SessionSet, SessionSummary } from './t
 
 export interface WorkoutHistoryProps {
   initData: string;
+  initialSessionId?: number | null;
+  onClearInitialSession?: () => void;
 }
 
 const PAGE_LIMIT = 20;
@@ -121,10 +124,20 @@ function SessionSetComparisonRow({ setItem }: { setItem: SessionSet }) {
   );
 }
 
-export default function WorkoutHistory({ initData }: WorkoutHistoryProps) {
+export default function WorkoutHistory({
+  initData,
+  initialSessionId = null,
+  onClearInitialSession,
+}: WorkoutHistoryProps) {
   const { t, formatDate, formatNumber } = useI18n();
   const [status, setStatus] = useState<SessionHistoryStatusFilter>('completed');
-  const [selectedSessionId, setSelectedSessionId] = useState<number | null>(null);
+  const [selectedSessionId, setSelectedSessionId] = useState<number | null>(initialSessionId);
+
+  useEffect(() => {
+    if (initialSessionId !== null) {
+      setSelectedSessionId(initialSessionId);
+    }
+  }, [initialSessionId]);
 
   const historyQuery = useInfiniteQuery({
     queryKey: workoutKeys.sessions.history({ status, limit: PAGE_LIMIT }),
@@ -155,7 +168,10 @@ export default function WorkoutHistory({ initData }: WorkoutHistoryProps) {
           <button
             type="button"
             className="workout-back-button"
-            onClick={() => setSelectedSessionId(null)}
+            onClick={() => {
+              setSelectedSessionId(null);
+              onClearInitialSession?.();
+            }}
           >
             <ArrowLeft size={17} />
             <span>{t('К истории')}</span>
@@ -182,55 +198,82 @@ export default function WorkoutHistory({ initData }: WorkoutHistoryProps) {
             </div>
           )}
 
-          {session && (
-            <>
-              <article className="workout-card">
-                <div className="workout-card-top">
-                  <h2>{session.name}</h2>
-                  <span
-                    className={`workout-badge ${session.status === 'completed' ? 'accent' : ''}`}
-                  >
-                    {labelFor(SESSION_STATUS_LABELS, session.status, t)}
-                  </span>
-                </div>
-                <p className="workout-meta">
-                  {formatDate(new Date(session.started_at), {
-                    day: 'numeric',
-                    month: 'short',
-                    year: 'numeric',
-                    hour: '2-digit',
-                    minute: '2-digit',
-                  })}
-                  {' · '}
-                  {formatDurationSeconds(session.duration_seconds, formatNumber, t)}
-                </p>
-                {session.notes && <p className="workout-muted">{session.notes}</p>}
-
-                <div className="workout-stats-grid">
-                  <div className="workout-stat">
-                    <b>
-                      {formatNumber(session.completed_sets)} / {formatNumber(session.planned_sets)}
-                    </b>
-                    <span>{t('Подходов')}</span>
+          {session && (() => {
+            const plannedVol = formatSessionPlannedVolume(session, formatNumber, t);
+            const actualVol = formatVolumeSummary(
+              {
+                volume: session.actual_volume,
+                totalSets: session.completed_sets,
+                unknownSets: session.unknown_actual_sets,
+              },
+              formatNumber,
+              t,
+            );
+            return (
+              <>
+                <article className="workout-card">
+                  <div className="workout-card-top">
+                    <h2>{session.name}</h2>
+                    <span
+                      className={`workout-badge ${session.status === 'completed' ? 'accent' : ''}`}
+                    >
+                      {labelFor(SESSION_STATUS_LABELS, session.status, t)}
+                    </span>
                   </div>
-                  <div className="workout-stat">
-                    <b>{formatVolume(session.planned_volume, formatNumber, t)}</b>
-                    <span>{t('План объём')}</span>
-                  </div>
-                  <div className="workout-stat">
-                    <b>{formatVolume(session.actual_volume, formatNumber, t)}</b>
-                    <span>{t('Факт объём')}</span>
-                  </div>
-                </div>
-
-                {session.unknown_actual_sets > 0 && (
-                  <p className="workout-muted">
-                    {t('Подходов без указанного веса: {count}', {
-                      count: formatNumber(session.unknown_actual_sets),
+                  <p className="workout-meta">
+                    {formatDate(new Date(session.started_at), {
+                      day: 'numeric',
+                      month: 'short',
+                      year: 'numeric',
+                      hour: '2-digit',
+                      minute: '2-digit',
                     })}
+                    {' · '}
+                    {formatDurationSeconds(session.duration_seconds, formatNumber, t)}
                   </p>
-                )}
-              </article>
+                  {session.notes && <p className="workout-muted">{session.notes}</p>}
+
+                  <div className="workout-stats-grid">
+                    <div className="workout-stat">
+                      <b>
+                        {formatNumber(session.completed_sets)} / {formatNumber(session.working_sets)}
+                      </b>
+                      <span>{t('Рабочих подходов')}</span>
+                    </div>
+                    <div className="workout-stat">
+                      <b>{plannedVol.text}</b>
+                      <span>{t('План объём')}</span>
+                    </div>
+                    <div className="workout-stat">
+                      <b>{actualVol.text}</b>
+                      <span>{t('Факт объём')}</span>
+                    </div>
+                  </div>
+
+                  {plannedVol.isIncomplete && (
+                    <p className="workout-muted">
+                      {plannedVol.isFullyUnknown
+                        ? t('Плановый вес не указан (подходов без веса: {count}).', {
+                            count: formatNumber(plannedVol.unknownSets),
+                          })
+                        : t('Плановый объём неполный · подходов без указанного веса: {count}.', {
+                            count: formatNumber(plannedVol.unknownSets),
+                          })}
+                    </p>
+                  )}
+
+                  {actualVol.isIncomplete && (
+                    <p className="workout-muted">
+                      {actualVol.isFullyUnknown
+                        ? t('Вес не указан (подходов без веса: {count}).', {
+                            count: formatNumber(actualVol.unknownSets),
+                          })
+                        : t('Объём неполный · подходов без указанного веса: {count}.', {
+                            count: formatNumber(actualVol.unknownSets),
+                          })}
+                    </p>
+                  )}
+                </article>
 
               {session.exercises.length === 0 ? (
                 <div className="workout-empty">
@@ -255,8 +298,9 @@ export default function WorkoutHistory({ initData }: WorkoutHistoryProps) {
                   </article>
                 ))
               )}
-            </>
-          )}
+              </>
+            );
+          })()}
         </div>
       </div>
     );
@@ -308,44 +352,60 @@ export default function WorkoutHistory({ initData }: WorkoutHistoryProps) {
       )}
 
       <div className="workout-list">
-        {sessions.map((session) => (
-          <button
-            key={session.id}
-            type="button"
-            className="workout-list-card"
-            onClick={() => setSelectedSessionId(session.id)}
-          >
-            <div className="workout-card-top">
-              <strong>{session.name}</strong>
-              <span
-                className={`workout-badge ${session.status === 'completed' ? 'accent' : ''}`}
-              >
-                {labelFor(SESSION_STATUS_LABELS, session.status, t)}
+        {sessions.map((session) => {
+          const actualVol = formatVolumeSummary(
+            {
+              volume: session.actual_volume,
+              totalSets: session.completed_sets,
+              unknownSets: session.unknown_actual_sets,
+            },
+            formatNumber,
+            t,
+          );
+          return (
+            <button
+              key={session.id}
+              type="button"
+              className="workout-list-card"
+              onClick={() => setSelectedSessionId(session.id)}
+            >
+              <div className="workout-card-top">
+                <strong>{session.name}</strong>
+                <span
+                  className={`workout-badge ${session.status === 'completed' ? 'accent' : ''}`}
+                >
+                  {labelFor(SESSION_STATUS_LABELS, session.status, t)}
+                </span>
+              </div>
+              <small className="workout-muted">
+                {formatDate(new Date(session.started_at), {
+                  day: 'numeric',
+                  month: 'short',
+                  hour: '2-digit',
+                  minute: '2-digit',
+                })}
+                {' · '}
+                {formatDurationSeconds(session.duration_seconds, formatNumber, t)}
+              </small>
+              <small className="workout-muted">
+                {t('Рабочих подходов выполнено: {done} из {total}', {
+                  done: formatNumber(session.completed_sets),
+                  total: formatNumber(session.working_sets),
+                })}
+                {' · '}
+                {actualVol.text}
+                {actualVol.isIncomplete
+                  ? ` · ${t('без веса: {count}', {
+                      count: formatNumber(actualVol.unknownSets),
+                    })}`
+                  : ''}
+              </small>
+              <span className="workout-card-chevron">
+                <ChevronRight size={18} />
               </span>
-            </div>
-            <small className="workout-muted">
-              {formatDate(new Date(session.started_at), {
-                day: 'numeric',
-                month: 'short',
-                hour: '2-digit',
-                minute: '2-digit',
-              })}
-              {' · '}
-              {formatDurationSeconds(session.duration_seconds, formatNumber, t)}
-            </small>
-            <small className="workout-muted">
-              {t('Подходов выполнено: {done} из {total}', {
-                done: formatNumber(session.completed_sets),
-                total: formatNumber(session.planned_sets),
-              })}
-              {' · '}
-              {formatVolume(session.actual_volume, formatNumber, t)}
-            </small>
-            <span className="workout-card-chevron">
-              <ChevronRight size={18} />
-            </span>
-          </button>
-        ))}
+            </button>
+          );
+        })}
       </div>
 
       {historyQuery.hasNextPage && (

@@ -210,6 +210,7 @@ export interface SessionSummary {
   completed_sets: number;
   planned_volume: number;
   actual_volume: number;
+  unknown_planned_sets: number;
   unknown_actual_sets: number;
   created_at: string;
   updated_at: string;
@@ -224,6 +225,25 @@ export interface SessionList {
   limit: number;
   offset: number;
   has_more: boolean;
+}
+
+export interface LatestCompletedSession {
+  id: number;
+  name: string;
+  started_at: string;
+  finished_at: string | null;
+  duration_seconds: number | null;
+}
+
+export interface SessionOverviewSummary {
+  completed_sessions: number;
+  planned_working_sets: number;
+  completed_working_sets: number;
+  planned_volume: number;
+  actual_volume: number;
+  unknown_planned_sets: number;
+  unknown_actual_sets: number;
+  latest_completed: LatestCompletedSession | null;
 }
 
 export interface CreateFreeSessionInput {

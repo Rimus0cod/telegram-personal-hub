@@ -47,12 +47,36 @@ function makeProgram(overrides: Partial<ProgramDetail> = {}): ProgramDetail {
 }
 
 describe('calendar date primitives (DST, leap year, month/year boundaries)', () => {
-  it('validates leap-year dates and rejects invalid Feb 29 in non-leap years', () => {
+  it('validates leap-year dates and rejects invalid Feb 29 and malformed date strings', () => {
     expect(parseCalendarDate('2024-02-29')).toEqual({ year: 2024, month: 2, day: 29 });
     expect(parseCalendarDate('2000-02-29')).toEqual({ year: 2000, month: 2, day: 29 });
     expect(parseCalendarDate('2026-02-29')).toBeNull();
     expect(parseCalendarDate('1900-02-29')).toBeNull();
     expect(parseCalendarDate('2026-13-01')).toBeNull();
+    expect(parseCalendarDate('2026-3-5')).toBeNull();
+    expect(parseCalendarDate('2026-03-05T00:00:00Z')).toBeNull();
+    expect(parseCalendarDate('')).toBeNull();
+    expect(parseCalendarDate(null)).toBeNull();
+    expect(parseCalendarDate(undefined)).toBeNull();
+  });
+
+  it('supports negative addCalendarDays offsets and negative diffCalendarDays', () => {
+    const afterLeap = parseCalendarDate('2024-03-04')!;
+    const beforeLeap = addCalendarDays(afterLeap, -7);
+    expect(formatCalendarDate(beforeLeap)).toBe('2024-02-26');
+    expect(diffCalendarDays(beforeLeap, afterLeap)).toBe(-7);
+
+    const afterNonLeap = parseCalendarDate('2026-03-02')!;
+    const beforeNonLeap = addCalendarDays(afterNonLeap, -7);
+    expect(formatCalendarDate(beforeNonLeap)).toBe('2026-02-23');
+    expect(diffCalendarDays(beforeNonLeap, afterNonLeap)).toBe(-7);
+
+    const nextYear = parseCalendarDate('2027-01-04')!;
+    const prevYear = addCalendarDays(nextYear, -7);
+    expect(formatCalendarDate(prevYear)).toBe('2026-12-28');
+    expect(diffCalendarDays(parseCalendarDate('2026-12-31')!, parseCalendarDate('2027-01-01')!)).toBe(
+      -1,
+    );
   });
 
   it('adds and diffs calendar days across leap year, end of month, and end of year', () => {
@@ -377,6 +401,85 @@ describe('findNextScheduledWorkout & resolveProgramScheduleState', () => {
       daysUntilStart: 0,
     });
     expect(findNextScheduledWorkout(program, afterEnd, { timeZone: 'UTC' })).toBeNull();
+
+    // Exact boundary: daysSinceStart === duration_weeks * 7 - 1 (day 13 -> 2026-11-15) is still in_progress.
+    const exactLastDay = new Date('2026-11-15T12:00:00Z');
+    expect(resolveProgramScheduleState(program, exactLastDay, { timeZone: 'UTC' })).toEqual({
+      phase: 'in_progress',
+      today: '2026-11-15',
+      startDate: '2026-11-02',
+      hasStarted: true,
+      currentWeekNumber: 2,
+      daysUntilStart: 0,
+    });
+    // Exact boundary: daysSinceStart === duration_weeks * 7 (day 14 -> 2026-11-16) is completed.
+    const firstDayAfterEnd = new Date('2026-11-16T00:05:00Z');
+    expect(resolveProgramScheduleState(program, firstDayAfterEnd, { timeZone: 'UTC' })).toEqual({
+      phase: 'completed',
+      today: '2026-11-16',
+      startDate: '2026-11-02',
+      hasStarted: true,
+      currentWeekNumber: null,
+      daysUntilStart: 0,
+    });
+    expect(findNextScheduledWorkout(program, firstDayAfterEnd, { timeZone: 'UTC' })).toBeNull();
+  });
+
+  it('handles a 1-week program across start day, exact last day, and first day after end', () => {
+    const program = makeProgram({
+      start_date: '2026-05-04', // Monday
+      duration_weeks: 1,
+      weeks_count: 1,
+      weeks: [
+        {
+          id: 1,
+          week_number: 1,
+          name: null,
+          week_type: 'normal',
+          notes: null,
+          schedule: [makeEntry(101, 1, 'W1 Mon'), makeEntry(102, 7, 'W1 Sun')],
+        },
+      ],
+    });
+
+    // Day 0 (start day): in_progress, week 1
+    expect(
+      resolveProgramScheduleState(program, new Date('2026-05-04T09:00:00Z'), { timeZone: 'UTC' }),
+    ).toEqual({
+      phase: 'in_progress',
+      today: '2026-05-04',
+      startDate: '2026-05-04',
+      hasStarted: true,
+      currentWeekNumber: 1,
+      daysUntilStart: 0,
+    });
+
+    // Day 6 (daysSinceStart === 1 * 7 - 1): still in_progress, week 1, Sunday entry is today
+    const lastDay = new Date('2026-05-10T18:00:00Z');
+    expect(resolveProgramScheduleState(program, lastDay, { timeZone: 'UTC' })).toEqual({
+      phase: 'in_progress',
+      today: '2026-05-10',
+      startDate: '2026-05-04',
+      hasStarted: true,
+      currentWeekNumber: 1,
+      daysUntilStart: 0,
+    });
+    const lastDayNext = findNextScheduledWorkout(program, lastDay, { timeZone: 'UTC' });
+    expect(lastDayNext?.entry.id).toBe(102);
+    expect(lastDayNext?.scheduledDate).toBe('2026-05-10');
+    expect(lastDayNext?.isToday).toBe(true);
+
+    // Day 7 (daysSinceStart === 1 * 7): completed, no next workout
+    const dayAfterEnd = new Date('2026-05-11T00:05:00Z');
+    expect(resolveProgramScheduleState(program, dayAfterEnd, { timeZone: 'UTC' })).toEqual({
+      phase: 'completed',
+      today: '2026-05-11',
+      startDate: '2026-05-04',
+      hasStarted: true,
+      currentWeekNumber: null,
+      daysUntilStart: 0,
+    });
+    expect(findNextScheduledWorkout(program, dayAfterEnd, { timeZone: 'UTC' })).toBeNull();
   });
 
   it('picks today entry on active week and rolls over across leap/year-end boundaries', () => {

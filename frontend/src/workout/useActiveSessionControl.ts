@@ -70,6 +70,7 @@ export function useActiveSessionControl({
   const invalidateClosedLists = useCallback(
     async (sessionId: number) => {
       await Promise.all([
+        queryClient.invalidateQueries({ queryKey: workoutKeys.sessions.summary() }),
         queryClient.invalidateQueries({ queryKey: ['workouts', 'sessions', 'history'] }),
         queryClient.invalidateQueries({ queryKey: workoutKeys.programs.all() }),
         queryClient.invalidateQueries({ queryKey: workoutKeys.sessions.detail(sessionId) }),

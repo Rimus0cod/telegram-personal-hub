@@ -52,6 +52,7 @@ export default function WorkoutHome({
 }: WorkoutHomeProps) {
   const { t } = useI18n();
   const [section, setSection] = useState<WorkoutSection>('overview');
+  const [historySessionId, setHistorySessionId] = useState<number | null>(null);
   const [dismissedSessionId, setDismissedSessionId] = useState<number | null>(null);
   const [sessionNotice, setSessionNotice] = useState('');
   const [pendingFocusAfterClose, setPendingFocusAfterClose] = useState(false);
@@ -85,9 +86,19 @@ export default function WorkoutHome({
   const openActiveScreen = useCallback(() => {
     setDismissedSessionId(null);
     setSessionNotice('');
+    setHistorySessionId(null);
     setSection('overview');
     onOpenActiveSession?.();
   }, [onOpenActiveSession]);
+
+  const handleOpenHistorySession = useCallback((sessionId: number) => {
+    setHistorySessionId(sessionId);
+    setSection('history');
+  }, []);
+
+  const handleClearInitialHistorySession = useCallback(() => {
+    setHistorySessionId(null);
+  }, []);
 
   const handleBackFromActive = useCallback(() => {
     if (resolvedActiveSession) {
@@ -168,7 +179,10 @@ export default function WorkoutHome({
             role="tab"
             aria-selected={section === item.id}
             className={section === item.id ? 'active' : ''}
-            onClick={() => setSection(item.id)}
+            onClick={() => {
+              setHistorySessionId(null);
+              setSection(item.id);
+            }}
           >
             {t(item.label)}
           </button>
@@ -217,6 +231,7 @@ export default function WorkoutHome({
           activeSessionLoading={resolvedLoading}
           startWorkout={startWorkout}
           onOpenActiveSession={openActiveScreen}
+          onOpenHistorySession={handleOpenHistorySession}
         />
       )}
 
@@ -231,7 +246,13 @@ export default function WorkoutHome({
 
       {section === 'library' && <WorkoutLibrary initData={initData} />}
 
-      {section === 'history' && <WorkoutHistory initData={initData} />}
+      {section === 'history' && (
+        <WorkoutHistory
+          initData={initData}
+          initialSessionId={historySessionId}
+          onClearInitialSession={handleClearInitialHistorySession}
+        />
+      )}
     </section>
   );
 }

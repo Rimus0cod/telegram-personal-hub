@@ -5,7 +5,7 @@ import '@testing-library/jest-dom/vitest';
 import { I18nProvider } from '../i18n-provider';
 import ActiveSessionScreen from './ActiveSessionScreen';
 import WorkoutHome from './WorkoutHome';
-import { workoutKeys } from './queryKeys';
+import { invalidateWorkoutSession, workoutKeys } from './queryKeys';
 import type { SessionDetail } from './types';
 
 function jsonResponse(payload: unknown, status = 200) {
@@ -33,6 +33,7 @@ function makeActiveSession(overrides: Partial<SessionDetail> = {}): SessionDetai
     completed_sets: 1,
     planned_volume: 400,
     actual_volume: 0,
+    unknown_planned_sets: 0,
     unknown_actual_sets: 0,
     created_at: '2026-12-09T11:00:00Z',
     updated_at: '2026-12-09T11:05:00Z',
@@ -256,9 +257,18 @@ describe('Active Session Control (W103B-001)', () => {
       if (url.includes('/workouts/programs?status=active')) {
         return jsonResponse({ items: [], limit: 10, offset: 0, has_more: false });
       }
-      if (url.includes('/workouts/sessions?status=completed')) {
+      if (url.endsWith('/workouts/sessions/summary')) {
         historyCalls += 1;
-        return jsonResponse({ items: [], limit: 50, offset: 0, has_more: false });
+        return jsonResponse({
+          completed_sessions: 1,
+          planned_working_sets: 2,
+          completed_working_sets: 1,
+          planned_volume: 400,
+          actual_volume: 0,
+          unknown_planned_sets: 0,
+          unknown_actual_sets: 0,
+          latest_completed: null,
+        });
       }
       return jsonResponse({});
     }) as typeof fetch;
@@ -1191,5 +1201,441 @@ describe('Active Session Control (W103B-001)', () => {
       '/api/v1/workouts/sessions/42/finish',
       '/api/v1/workouts/sessions/99/finish',
     ]);
+  });
+
+  it('uses working_sets denominator and distinguishes unknown actual weight from explicit 0 kg in ActiveSessionScreen', () => {
+    const unknownWeightSession = makeActiveSession({
+      id: 105,
+      name: 'Подтягивания без веса',
+      planned_sets: 5, // 2 warmup + 3 working
+      working_sets: 3,
+      completed_sets: 2,
+      planned_volume: 400,
+      actual_volume: 0,
+      unknown_actual_sets: 2,
+      exercises: [],
+    });
+
+    const { rerender } = renderWithQuery(
+      <ActiveSessionScreen
+        session={unknownWeightSession}
+        onBack={vi.fn()}
+        onClosed={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('2 / 3')).toBeInTheDocument();
+    expect(screen.queryByText('2 / 5')).not.toBeInTheDocument();
+    expect(screen.getByText('Вес не указан (подходов без веса: 2).')).toBeInTheDocument();
+    expect(screen.queryByText('0 кг')).not.toBeInTheDocument();
+
+    const explicitZeroSession = makeActiveSession({
+      id: 106,
+      name: 'Собственный вес 0 кг',
+      planned_sets: 4,
+      working_sets: 3,
+      completed_sets: 2,
+      planned_volume: 400,
+      actual_volume: 0,
+      unknown_actual_sets: 0,
+      exercises: [],
+    });
+
+    rerender(
+      <I18nProvider initial="ru">
+        <QueryClientProvider
+          client={
+            new QueryClient({
+              defaultOptions: { queries: { retry: false } },
+            })
+          }
+        >
+          <ActiveSessionScreen
+            session={explicitZeroSession}
+            onBack={vi.fn()}
+            onClosed={vi.fn()}
+          />
+        </QueryClientProvider>
+      </I18nProvider>,
+    );
+
+    expect(screen.getByText('2 / 3')).toBeInTheDocument();
+    expect(screen.getByText('0 кг')).toBeInTheDocument();
+    expect(screen.queryByText(/Вес не указан/)).not.toBeInTheDocument();
+  });
+
+  it('computes SessionDetail planned volume excluding warmup and distinguishing NULL from 0 kg in ActiveSessionScreen (W103B3A-001)', () => {
+    const nullPlanSession = makeActiveSession({
+      id: 107,
+      name: 'Турник план без веса',
+      planned_sets: 3,
+      working_sets: 2,
+      completed_sets: 0,
+      planned_volume: 0,
+      actual_volume: 0,
+      unknown_actual_sets: 0,
+      exercises: [
+        {
+          id: 301,
+          source_exercise_id: 10,
+          exercise_name: 'Подтягивания',
+          sort_order: 0,
+          notes: null,
+          status: 'pending',
+          sets: [
+            {
+              id: 1,
+              set_number: 1,
+              set_type: 'warmup',
+              target_reps_min: 10,
+              target_reps_max: 10,
+              target_weight: 20,
+              target_rir: null,
+              target_rpe: null,
+              actual_reps: null,
+              actual_weight: null,
+              actual_rir: null,
+              actual_rpe: null,
+              completed: false,
+              completed_at: null,
+              rest_seconds: null,
+              notes: null,
+            },
+            {
+              id: 2,
+              set_number: 2,
+              set_type: 'working',
+              target_reps_min: 8,
+              target_reps_max: 8,
+              target_weight: null,
+              target_rir: null,
+              target_rpe: null,
+              actual_reps: null,
+              actual_weight: null,
+              actual_rir: null,
+              actual_rpe: null,
+              completed: false,
+              completed_at: null,
+              rest_seconds: null,
+              notes: null,
+            },
+            {
+              id: 3,
+              set_number: 3,
+              set_type: 'working',
+              target_reps_min: 8,
+              target_reps_max: 8,
+              target_weight: null,
+              target_rir: null,
+              target_rpe: null,
+              actual_reps: null,
+              actual_weight: null,
+              actual_rir: null,
+              actual_rpe: null,
+              completed: false,
+              completed_at: null,
+              rest_seconds: null,
+              notes: null,
+            },
+          ],
+        },
+      ],
+    });
+
+    const { rerender } = renderWithQuery(
+      <ActiveSessionScreen session={nullPlanSession} onBack={vi.fn()} onClosed={vi.fn()} />,
+    );
+
+    expect(screen.getByText('Плановый вес не указан (подходов без веса: 2).')).toBeInTheDocument();
+    expect(screen.getByText('—')).toBeInTheDocument();
+
+    // Partial NULL planned weight
+    const partialPlanSession = makeActiveSession({
+      ...nullPlanSession,
+      id: 108,
+      planned_volume: 500,
+      exercises: [
+        {
+          ...nullPlanSession.exercises[0],
+          sets: [
+            { ...nullPlanSession.exercises[0].sets[1], target_weight: 50, target_reps_min: 10 },
+            { ...nullPlanSession.exercises[0].sets[2], target_weight: null, target_reps_min: 10 },
+          ],
+        },
+      ],
+    });
+
+    rerender(
+      <I18nProvider initial="ru">
+        <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+          <ActiveSessionScreen session={partialPlanSession} onBack={vi.fn()} onClosed={vi.fn()} />
+        </QueryClientProvider>
+      </I18nProvider>,
+    );
+
+    expect(
+      screen.getByText('Плановый объём неполный · подходов без указанного веса: 1.'),
+    ).toBeInTheDocument();
+    expect(screen.getByText('500 кг')).toBeInTheDocument();
+
+    // Explicit target_weight = 0 -> '0 кг' with no unknown planned weight warning
+    const explicitZeroPlanSession = makeActiveSession({
+      ...nullPlanSession,
+      id: 109,
+      planned_volume: 0,
+      exercises: [
+        {
+          ...nullPlanSession.exercises[0],
+          sets: [
+            { ...nullPlanSession.exercises[0].sets[1], target_weight: 0, target_reps_min: 10 },
+          ],
+        },
+      ],
+    });
+
+    rerender(
+      <I18nProvider initial="ru">
+        <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+          <ActiveSessionScreen
+            session={explicitZeroPlanSession}
+            onBack={vi.fn()}
+            onClosed={vi.fn()}
+          />
+        </QueryClientProvider>
+      </I18nProvider>,
+    );
+
+    expect(screen.queryByText(/Плановый вес не указан/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Плановый объём неполный/)).not.toBeInTheDocument();
+    expect(screen.getAllByText('0 кг').length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('invalidates Overview Summary query after Finish and session mutations', async () => {
+    let finished = false;
+    const active = makeActiveSession({ id: 77, name: 'Утренняя' });
+
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/workouts/sessions/active')) {
+        return jsonResponse(finished ? null : active);
+      }
+      if (url.endsWith('/workouts/sessions/77/finish') && init?.method === 'POST') {
+        finished = true;
+        return jsonResponse({ ...active, status: 'completed' });
+      }
+      if (url.endsWith('/workouts/sessions/summary')) {
+        return jsonResponse({
+          completed_sessions: finished ? 5 : 4,
+          planned_working_sets: 20,
+          completed_working_sets: 20,
+          planned_volume: 4000,
+          actual_volume: 4000,
+          unknown_planned_sets: 0,
+          unknown_actual_sets: 0,
+          latest_completed: {
+            id: finished ? 77 : 76,
+            name: finished ? 'Утренняя' : 'Вчерашняя',
+            started_at: '2026-12-09T09:00:00Z',
+            finished_at: '2026-12-09T09:45:00Z',
+            duration_seconds: 2700,
+          },
+        });
+      }
+      if (url.includes('/workouts/programs?status=active')) {
+        return jsonResponse({ items: [], limit: 10, offset: 0, has_more: false });
+      }
+      return jsonResponse({});
+    });
+    globalThis.fetch = fetchMock as typeof fetch;
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    queryClient.setQueryData(workoutKeys.sessions.summary(), {
+      completed_sessions: 4,
+      planned_working_sets: 16,
+      completed_working_sets: 16,
+      planned_volume: 3000,
+      actual_volume: 3000,
+      unknown_planned_sets: 0,
+      unknown_actual_sets: 0,
+      latest_completed: null,
+    });
+
+    renderWithQuery(<WorkoutHome initData="signed" />, queryClient);
+
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Завершить тренировку' })).toBeInTheDocument(),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Завершить тренировку' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Подтвердить завершение' }));
+
+    await waitFor(() => expect(screen.getByText('5')).toBeInTheDocument());
+    expect(screen.getByText(/Последняя: Утренняя/)).toBeInTheDocument();
+
+    // Also verify invalidateWorkoutSession invalidates summary query (e.g. after Complete/Uncomplete)
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+    await invalidateWorkoutSession(queryClient, 77);
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: workoutKeys.sessions.summary(),
+    });
+  });
+
+  it('invalidates Overview Summary cache and refetches after reconciled Finish on timeout/504 (W103B3B3-001)', async () => {
+    let closedOnServer = false;
+    let summaryFetches = 0;
+    const active = makeActiveSession({ id: 81, name: 'Вечерняя тренировка' });
+
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/workouts/sessions/active')) {
+        return jsonResponse(closedOnServer ? null : active);
+      }
+      if (url.endsWith('/workouts/sessions/81/finish') && init?.method === 'POST') {
+        // Server commits completion, but response fails with 504 gateway timeout
+        closedOnServer = true;
+        return jsonResponse({ detail: 'Gateway timeout' }, 504);
+      }
+      if (url.endsWith('/workouts/sessions/summary')) {
+        summaryFetches += 1;
+        return jsonResponse({
+          completed_sessions: closedOnServer ? 11 : 10,
+          planned_working_sets: 30,
+          completed_working_sets: 28,
+          planned_volume: 6000,
+          actual_volume: 5800,
+          unknown_planned_sets: 0,
+          unknown_actual_sets: 0,
+          latest_completed: {
+            id: closedOnServer ? 81 : 80,
+            name: closedOnServer ? 'Вечерняя тренировка' : 'Предыдущая',
+            started_at: '2026-12-09T18:00:00Z',
+            finished_at: '2026-12-09T18:45:00Z',
+            duration_seconds: 2700,
+          },
+        });
+      }
+      if (url.includes('/workouts/programs?status=active')) {
+        return jsonResponse({ items: [], limit: 10, offset: 0, has_more: false });
+      }
+      return jsonResponse({});
+    });
+    globalThis.fetch = fetchMock as typeof fetch;
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: 60_000 } },
+    });
+    // Pre-populate fresh Summary cache (staleTime=60s proves refetch only happens if invalidated!)
+    queryClient.setQueryData(workoutKeys.sessions.summary(), {
+      completed_sessions: 10,
+      planned_working_sets: 28,
+      completed_working_sets: 26,
+      planned_volume: 5600,
+      actual_volume: 5400,
+      unknown_planned_sets: 0,
+      unknown_actual_sets: 0,
+      latest_completed: {
+        id: 80,
+        name: 'Предыдущая',
+        started_at: '2026-12-08T18:00:00Z',
+        finished_at: '2026-12-08T18:45:00Z',
+        duration_seconds: 2700,
+      },
+    });
+
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+    renderWithQuery(<WorkoutHome initData="signed" />, queryClient);
+
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Завершить тренировку' })).toBeInTheDocument(),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Завершить тренировку' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Подтвердить завершение' }));
+
+    await waitFor(() =>
+      expect(screen.getByText('Тренировка завершена и сохранена в истории.')).toBeInTheDocument(),
+    );
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: workoutKeys.sessions.summary(),
+    });
+    await waitFor(() => expect(screen.getByText('11')).toBeInTheDocument());
+    expect(screen.getByText(/Последняя: Вечерняя тренировка/)).toBeInTheDocument();
+    expect(summaryFetches).toBeGreaterThanOrEqual(1);
+  });
+
+  it('invalidates Summary after Abandon without falsely increasing completed_sessions', async () => {
+    let abandonedOnServer = false;
+    let summaryFetches = 0;
+    const active = makeActiveSession({ id: 82, name: 'Отменённая тренировка' });
+
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/workouts/sessions/active')) {
+        return jsonResponse(abandonedOnServer ? null : active);
+      }
+      if (url.endsWith('/workouts/sessions/82/abandon') && init?.method === 'POST') {
+        abandonedOnServer = true;
+        return jsonResponse({ ...active, status: 'abandoned' });
+      }
+      if (url.endsWith('/workouts/sessions/summary')) {
+        summaryFetches += 1;
+        return jsonResponse({
+          completed_sessions: 4,
+          planned_working_sets: 16,
+          completed_working_sets: 16,
+          planned_volume: 3200,
+          actual_volume: 3200,
+          unknown_planned_sets: 0,
+          unknown_actual_sets: 0,
+          latest_completed: {
+            id: 79,
+            name: 'Последняя завершённая',
+            started_at: '2026-12-08T10:00:00Z',
+            finished_at: '2026-12-08T10:40:00Z',
+            duration_seconds: 2400,
+          },
+        });
+      }
+      if (url.includes('/workouts/programs?status=active')) {
+        return jsonResponse({ items: [], limit: 10, offset: 0, has_more: false });
+      }
+      return jsonResponse({});
+    });
+    globalThis.fetch = fetchMock as typeof fetch;
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: 60_000 } },
+    });
+    queryClient.setQueryData(workoutKeys.sessions.summary(), {
+      completed_sessions: 4,
+      planned_working_sets: 16,
+      completed_working_sets: 16,
+      planned_volume: 3200,
+      actual_volume: 3200,
+      unknown_planned_sets: 0,
+      unknown_actual_sets: 0,
+      latest_completed: {
+        id: 79,
+        name: 'Последняя завершённая',
+        started_at: '2026-12-08T10:00:00Z',
+        finished_at: '2026-12-08T10:40:00Z',
+        duration_seconds: 2400,
+      },
+    });
+
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+    renderWithQuery(<WorkoutHome initData="signed" />, queryClient);
+
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Отменить тренировку' })).toBeInTheDocument(),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Отменить тренировку' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Подтвердить отмену' }));
+
+    await waitFor(() => expect(screen.getByText('Тренировка отменена.')).toBeInTheDocument());
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: workoutKeys.sessions.summary(),
+    });
+    await waitFor(() => expect(summaryFetches).toBeGreaterThanOrEqual(1));
+    expect(screen.getByText('4')).toBeInTheDocument();
+    expect(screen.getByText(/Последняя: Последняя завершённая/)).toBeInTheDocument();
+    expect(screen.queryByText(/Отменённая тренировка/)).not.toBeInTheDocument();
   });
 });

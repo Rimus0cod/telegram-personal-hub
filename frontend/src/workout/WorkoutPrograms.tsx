@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
-import { ArrowLeft, CalendarDays, ChevronRight, Layers, Play, RefreshCw } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { ArrowLeft, CalendarDays, ChevronRight, Info, Layers, Play, RefreshCw } from 'lucide-react';
 import { friendlyError } from '../i18n';
 import { useI18n } from '../i18n-provider';
 import {
@@ -15,7 +15,7 @@ import {
   formatRestSeconds,
   formatRir,
   formatRpe,
-  formatVolume,
+  formatVolumeSummary,
   formatWeight,
 } from './format';
 import {
@@ -44,6 +44,20 @@ export interface WorkoutProgramsProps {
 }
 
 type ProgramsMode = 'programs' | 'templates';
+
+const PAGE_LIMIT = 20;
+
+function deduplicateById<T extends { id: number }>(items: T[]): T[] {
+  const seen = new Set<number>();
+  const unique: T[] = [];
+  for (const item of items) {
+    if (!seen.has(item.id)) {
+      seen.add(item.id);
+      unique.push(item);
+    }
+  }
+  return unique;
+}
 
 const PROGRAM_STATUS_FILTERS: readonly { id: ProgramStatusFilter; label: string }[] = [
   { id: 'all', label: 'Все' },
@@ -97,11 +111,20 @@ export default function WorkoutPrograms({
   const [selectedEntryId, setSelectedEntryId] = useState<number | null>(null);
   const [selectedTemplateId, setSelectedTemplateId] = useState<number | null>(null);
 
-  const programsQuery = useQuery({
-    queryKey: workoutKeys.programs.list({ status: statusFilter, limit: 50 }),
-    queryFn: ({ signal }) => listPrograms({ status: statusFilter, limit: 50 }, signal),
+  const programsQuery = useInfiniteQuery({
+    queryKey: workoutKeys.programs.list({ status: statusFilter, limit: PAGE_LIMIT }),
+    initialPageParam: 0,
+    queryFn: ({ pageParam, signal }) =>
+      listPrograms({ status: statusFilter, limit: PAGE_LIMIT, offset: pageParam }, signal),
+    getNextPageParam: (lastPage) =>
+      lastPage.has_more ? lastPage.offset + lastPage.limit : undefined,
     enabled: !!initData && mode === 'programs' && selectedProgramId === null,
   });
+
+  const programs = useMemo(
+    () => deduplicateById(programsQuery.data?.pages.flatMap((page) => page.items ?? []) ?? []),
+    [programsQuery.data],
+  );
 
   const programDetailQuery = useQuery({
     queryKey: workoutKeys.programs.detail(selectedProgramId ?? 0),
@@ -157,11 +180,20 @@ export default function WorkoutPrograms({
       selectedEntryId !== null,
   });
 
-  const templatesQuery = useQuery({
-    queryKey: workoutKeys.templates.list({ limit: 50 }),
-    queryFn: ({ signal }) => listTemplates({ limit: 50 }, signal),
+  const templatesQuery = useInfiniteQuery({
+    queryKey: workoutKeys.templates.list({ limit: PAGE_LIMIT }),
+    initialPageParam: 0,
+    queryFn: ({ pageParam, signal }) =>
+      listTemplates({ limit: PAGE_LIMIT, offset: pageParam }, signal),
+    getNextPageParam: (lastPage) =>
+      lastPage.has_more ? lastPage.offset + lastPage.limit : undefined,
     enabled: !!initData && mode === 'templates' && selectedTemplateId === null,
   });
+
+  const templates = useMemo(
+    () => deduplicateById(templatesQuery.data?.pages.flatMap((page) => page.items ?? []) ?? []),
+    [templatesQuery.data],
+  );
 
   const templateDetailQuery = useQuery({
     queryKey: workoutKeys.templates.detail(selectedTemplateId ?? 0),
@@ -249,7 +281,7 @@ export default function WorkoutPrograms({
             <p className="workout-loading">{t('Загружаем программы…')}</p>
           )}
 
-          {programsQuery.isError && (
+          {programsQuery.isError && !programsQuery.isFetchNextPageError && (
             <div className="workout-error-box" role="alert">
               <p>
                 {t('Не удалось загрузить программы: {error}', {
@@ -266,7 +298,7 @@ export default function WorkoutPrograms({
             </div>
           )}
 
-          {programsQuery.data && programsQuery.data.items.length === 0 && (
+          {programsQuery.data && programs.length === 0 && (
             <div className="workout-empty">
               <CalendarDays size={22} />
               <b>{t('Программ пока нет')}</b>
@@ -275,7 +307,7 @@ export default function WorkoutPrograms({
           )}
 
           <div className="workout-list">
-            {programsQuery.data?.items.map((program) => (
+            {programs.map((program) => (
               <button
                 key={program.id}
                 type="button"
@@ -313,6 +345,43 @@ export default function WorkoutPrograms({
               </button>
             ))}
           </div>
+
+          {programsQuery.isFetchNextPageError && (
+            <div className="workout-error-box" role="alert">
+              <p>
+                {t('Не удалось загрузить следующую страницу: {error}', {
+                  error: friendlyError(programsQuery.error, t),
+                })}
+              </p>
+              <button
+                type="button"
+                className="secondary-button compact"
+                disabled={programsQuery.isFetchingNextPage}
+                onClick={() => {
+                  if (!programsQuery.isFetchingNextPage) {
+                    void programsQuery.fetchNextPage();
+                  }
+                }}
+              >
+                {programsQuery.isFetchingNextPage ? t('Загружаем…') : t('Повторить')}
+              </button>
+            </div>
+          )}
+
+          {programsQuery.hasNextPage && !programsQuery.isFetchNextPageError && (
+            <button
+              type="button"
+              className="secondary-button workout-load-more"
+              disabled={programsQuery.isFetchingNextPage}
+              onClick={() => {
+                if (!programsQuery.isFetchingNextPage) {
+                  void programsQuery.fetchNextPage();
+                }
+              }}
+            >
+              {programsQuery.isFetchingNextPage ? t('Загружаем…') : t('Загрузить ещё')}
+            </button>
+          )}
         </>
       )}
 
@@ -435,36 +504,52 @@ export default function WorkoutPrograms({
                                 a.sort_order - b.sort_order ||
                                 a.id - b.id,
                             )
-                            .map((entry) => (
-                              <button
-                                key={entry.id}
-                                type="button"
-                                className="workout-list-card"
-                                onClick={() => setSelectedEntryId(entry.id)}
-                              >
-                                <div className="workout-card-top">
-                                  <strong>
-                                    {entry.title ||
-                                      entry.template_name ||
-                                      labelFor(DAY_OF_WEEK_LABELS, entry.day_of_week, t)}
-                                  </strong>
-                                  <span className="workout-badge">
-                                    {labelFor(DAY_OF_WEEK_LABELS, entry.day_of_week, t)}
+                            .map((entry) => {
+                              const entryVol = formatVolumeSummary(
+                                {
+                                  volume: entry.planned_volume,
+                                  totalSets: entry.working_sets,
+                                  unknownSets: entry.unknown_weight_sets,
+                                },
+                                formatNumber,
+                                t,
+                              );
+                              return (
+                                <button
+                                  key={entry.id}
+                                  type="button"
+                                  className="workout-list-card"
+                                  onClick={() => setSelectedEntryId(entry.id)}
+                                >
+                                  <div className="workout-card-top">
+                                    <strong>
+                                      {entry.title ||
+                                        entry.template_name ||
+                                        labelFor(DAY_OF_WEEK_LABELS, entry.day_of_week, t)}
+                                    </strong>
+                                    <span className="workout-badge">
+                                      {labelFor(DAY_OF_WEEK_LABELS, entry.day_of_week, t)}
+                                    </span>
+                                  </div>
+                                  <small className="workout-muted">
+                                    {t('Упражнений: {exercises} · Подходов: {sets}', {
+                                      exercises: formatNumber(entry.exercise_count),
+                                      sets: formatNumber(entry.planned_sets),
+                                    })}
+                                    {' · '}
+                                    {entryVol.text}
+                                    {entryVol.isIncomplete
+                                      ? ` · ${t('без веса: {count}', {
+                                          count: formatNumber(entryVol.unknownSets),
+                                        })}`
+                                      : ''}
+                                  </small>
+                                  <span className="workout-card-chevron">
+                                    <ChevronRight size={18} />
                                   </span>
-                                </div>
-                                <small className="workout-muted">
-                                  {t('Упражнений: {exercises} · Подходов: {sets}', {
-                                    exercises: formatNumber(entry.exercise_count),
-                                    sets: formatNumber(entry.planned_sets),
-                                  })}
-                                  {' · '}
-                                  {formatVolume(entry.planned_volume, formatNumber, t)}
-                                </small>
-                                <span className="workout-card-chevron">
-                                  <ChevronRight size={18} />
-                                </span>
-                              </button>
-                            ))}
+                                </button>
+                              );
+                            })}
                         </div>
                       )}
                     </article>
@@ -508,30 +593,61 @@ export default function WorkoutPrograms({
             </div>
           )}
 
-          {scheduleEntryDetailQuery.data && currentWeek && (
-            <>
-              <article className="workout-card">
-                <div className="workout-card-top">
-                  <h2>
-                    {scheduleEntryDetailQuery.data.title ||
-                      scheduleEntryDetailQuery.data.template_name ||
-                      labelFor(DAY_OF_WEEK_LABELS, scheduleEntryDetailQuery.data.day_of_week, t)}
-                  </h2>
-                  <span className="workout-badge">
-                    {labelFor(DAY_OF_WEEK_LABELS, scheduleEntryDetailQuery.data.day_of_week, t)}
-                  </span>
-                </div>
-                {scheduleEntryDetailQuery.data.notes && (
-                  <p className="workout-muted">{scheduleEntryDetailQuery.data.notes}</p>
+          {scheduleEntryDetailQuery.data && currentWeek && (() => {
+            const entryDetail = scheduleEntryDetailQuery.data;
+            const entryDetailVol = formatVolumeSummary(
+              {
+                volume: entryDetail.planned_volume,
+                totalSets: entryDetail.working_sets,
+                unknownSets: entryDetail.unknown_weight_sets,
+              },
+              formatNumber,
+              t,
+            );
+            return (
+              <>
+                <article className="workout-card">
+                  <div className="workout-card-top">
+                    <h2>
+                      {entryDetail.title ||
+                        entryDetail.template_name ||
+                        labelFor(DAY_OF_WEEK_LABELS, entryDetail.day_of_week, t)}
+                    </h2>
+                    <span className="workout-badge">
+                      {labelFor(DAY_OF_WEEK_LABELS, entryDetail.day_of_week, t)}
+                    </span>
+                  </div>
+                  {entryDetail.notes && <p className="workout-muted">{entryDetail.notes}</p>}
+                  <p className="workout-meta">
+                    {t('Упражнений: {exercises} · Подходов: {sets}', {
+                      exercises: formatNumber(entryDetail.exercise_count),
+                      sets: formatNumber(entryDetail.planned_sets),
+                    })}
+                    {' · '}
+                    {entryDetailVol.text}
+                  </p>
+                  {entryDetailVol.isIncomplete && (
+                    <p className="workout-muted">
+                      {entryDetailVol.isFullyUnknown
+                        ? t('Вес не указан (подходов без веса: {count}).', {
+                            count: formatNumber(entryDetailVol.unknownSets),
+                          })
+                        : t('Объём неполный · подходов без указанного веса: {count}.', {
+                            count: formatNumber(entryDetailVol.unknownSets),
+                          })}
+                    </p>
+                  )}
+                {detailScheduleState?.phase === 'before_start' && detailStartFormatted && (
+                  <div className="workout-info-banner" role="note">
+                    <Info size={16} aria-hidden="true" />
+                    <p>
+                      {t(
+                        'Программа ещё не началась (старт {date}). Вы можете запустить эту тренировку досрочно.',
+                        { date: detailStartFormatted },
+                      )}
+                    </p>
+                  </div>
                 )}
-                <p className="workout-meta">
-                  {t('Упражнений: {exercises} · Подходов: {sets}', {
-                    exercises: formatNumber(scheduleEntryDetailQuery.data.exercise_count),
-                    sets: formatNumber(scheduleEntryDetailQuery.data.planned_sets),
-                  })}
-                  {' · '}
-                  {formatVolume(scheduleEntryDetailQuery.data.planned_volume, formatNumber, t)}
-                </p>
                 <button
                   type="button"
                   className="primary-button workout-open-gym"
@@ -584,8 +700,9 @@ export default function WorkoutPrograms({
                   </article>
                 ))
               )}
-            </>
-          )}
+              </>
+            );
+          })()}
         </div>
       )}
 
@@ -595,7 +712,7 @@ export default function WorkoutPrograms({
             <p className="workout-loading">{t('Загружаем шаблоны…')}</p>
           )}
 
-          {templatesQuery.isError && (
+          {templatesQuery.isError && !templatesQuery.isFetchNextPageError && (
             <div className="workout-error-box" role="alert">
               <p>
                 {t('Не удалось загрузить шаблоны: {error}', {
@@ -612,7 +729,7 @@ export default function WorkoutPrograms({
             </div>
           )}
 
-          {templatesQuery.data && templatesQuery.data.items.length === 0 && (
+          {templatesQuery.data && templates.length === 0 && (
             <div className="workout-empty">
               <Layers size={22} />
               <b>{t('Шаблонов пока нет')}</b>
@@ -621,30 +738,83 @@ export default function WorkoutPrograms({
           )}
 
           <div className="workout-list">
-            {templatesQuery.data?.items.map((template) => (
-              <button
-                key={template.id}
-                type="button"
-                className="workout-list-card"
-                onClick={() => setSelectedTemplateId(template.id)}
-              >
-                <div className="workout-card-top">
-                  <strong>{template.name}</strong>
-                </div>
-                <small className="workout-muted">
-                  {t('Упражнений: {exercises} · Подходов: {sets}', {
-                    exercises: formatNumber(template.exercise_count),
-                    sets: formatNumber(template.planned_sets),
-                  })}
-                  {' · '}
-                  {formatVolume(template.planned_volume, formatNumber, t)}
-                </small>
-                <span className="workout-card-chevron">
-                  <ChevronRight size={18} />
-                </span>
-              </button>
-            ))}
+            {templates.map((template) => {
+              const templateVol = formatVolumeSummary(
+                {
+                  volume: template.planned_volume,
+                  totalSets: template.working_sets,
+                  unknownSets: template.unknown_weight_sets,
+                },
+                formatNumber,
+                t,
+              );
+              return (
+                <button
+                  key={template.id}
+                  type="button"
+                  className="workout-list-card"
+                  onClick={() => setSelectedTemplateId(template.id)}
+                >
+                  <div className="workout-card-top">
+                    <strong>{template.name}</strong>
+                  </div>
+                  <small className="workout-muted">
+                    {t('Упражнений: {exercises} · Подходов: {sets}', {
+                      exercises: formatNumber(template.exercise_count),
+                      sets: formatNumber(template.planned_sets),
+                    })}
+                    {' · '}
+                    {templateVol.text}
+                    {templateVol.isIncomplete
+                      ? ` · ${t('без веса: {count}', {
+                          count: formatNumber(templateVol.unknownSets),
+                        })}`
+                      : ''}
+                  </small>
+                  <span className="workout-card-chevron">
+                    <ChevronRight size={18} />
+                  </span>
+                </button>
+              );
+            })}
           </div>
+
+          {templatesQuery.isFetchNextPageError && (
+            <div className="workout-error-box" role="alert">
+              <p>
+                {t('Не удалось загрузить следующую страницу: {error}', {
+                  error: friendlyError(templatesQuery.error, t),
+                })}
+              </p>
+              <button
+                type="button"
+                className="secondary-button compact"
+                disabled={templatesQuery.isFetchingNextPage}
+                onClick={() => {
+                  if (!templatesQuery.isFetchingNextPage) {
+                    void templatesQuery.fetchNextPage();
+                  }
+                }}
+              >
+                {templatesQuery.isFetchingNextPage ? t('Загружаем…') : t('Повторить')}
+              </button>
+            </div>
+          )}
+
+          {templatesQuery.hasNextPage && !templatesQuery.isFetchNextPageError && (
+            <button
+              type="button"
+              className="secondary-button workout-load-more"
+              disabled={templatesQuery.isFetchingNextPage}
+              onClick={() => {
+                if (!templatesQuery.isFetchingNextPage) {
+                  void templatesQuery.fetchNextPage();
+                }
+              }}
+            >
+              {templatesQuery.isFetchingNextPage ? t('Загружаем…') : t('Загрузить ещё')}
+            </button>
+          )}
         </>
       )}
 
@@ -680,21 +850,43 @@ export default function WorkoutPrograms({
             </div>
           )}
 
-          {templateDetailQuery.data && (
-            <>
-              <article className="workout-card">
-                <h2>{templateDetailQuery.data.name}</h2>
-                {templateDetailQuery.data.description && (
-                  <p className="workout-muted">{templateDetailQuery.data.description}</p>
-                )}
-                <p className="workout-meta">
-                  {t('Упражнений: {exercises} · Подходов: {sets}', {
-                    exercises: formatNumber(templateDetailQuery.data.exercise_count),
-                    sets: formatNumber(templateDetailQuery.data.planned_sets),
-                  })}
-                  {' · '}
-                  {formatVolume(templateDetailQuery.data.planned_volume, formatNumber, t)}
-                </p>
+          {templateDetailQuery.data && (() => {
+            const templateDetail = templateDetailQuery.data;
+            const templateDetailVol = formatVolumeSummary(
+              {
+                volume: templateDetail.planned_volume,
+                totalSets: templateDetail.working_sets,
+                unknownSets: templateDetail.unknown_weight_sets,
+              },
+              formatNumber,
+              t,
+            );
+            return (
+              <>
+                <article className="workout-card">
+                  <h2>{templateDetail.name}</h2>
+                  {templateDetail.description && (
+                    <p className="workout-muted">{templateDetail.description}</p>
+                  )}
+                  <p className="workout-meta">
+                    {t('Упражнений: {exercises} · Подходов: {sets}', {
+                      exercises: formatNumber(templateDetail.exercise_count),
+                      sets: formatNumber(templateDetail.planned_sets),
+                    })}
+                    {' · '}
+                    {templateDetailVol.text}
+                  </p>
+                  {templateDetailVol.isIncomplete && (
+                    <p className="workout-muted">
+                      {templateDetailVol.isFullyUnknown
+                        ? t('Вес не указан (подходов без веса: {count}).', {
+                            count: formatNumber(templateDetailVol.unknownSets),
+                          })
+                        : t('Объём неполный · подходов без указанного веса: {count}.', {
+                            count: formatNumber(templateDetailVol.unknownSets),
+                          })}
+                    </p>
+                  )}
                 <button
                   type="button"
                   className="primary-button workout-open-gym"
@@ -750,8 +942,9 @@ export default function WorkoutPrograms({
                   </article>
                 ))
               )}
-            </>
-          )}
+              </>
+            );
+          })()}
         </div>
       )}
     </div>

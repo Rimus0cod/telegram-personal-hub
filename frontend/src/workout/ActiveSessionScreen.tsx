@@ -15,7 +15,8 @@ import {
   formatRestSeconds,
   formatRir,
   formatRpe,
-  formatVolume,
+  formatSessionPlannedVolume,
+  formatVolumeSummary,
   formatWeight,
 } from './format';
 import {
@@ -303,7 +304,17 @@ export default function ActiveSessionScreen({
   }
 
   const hasKnownStats =
-    typeof session.planned_sets === 'number' && typeof session.completed_sets === 'number';
+    typeof session.working_sets === 'number' && typeof session.completed_sets === 'number';
+  const plannedVolumeSummary = formatSessionPlannedVolume(session, formatNumber, t);
+  const actualVolumeSummary = formatVolumeSummary(
+    {
+      volume: session.actual_volume,
+      totalSets: session.completed_sets,
+      unknownSets: session.unknown_actual_sets,
+    },
+    formatNumber,
+    t,
+  );
 
   return (
     <section className="workout-active-screen" aria-label={t('Активная тренировка')}>
@@ -346,22 +357,46 @@ export default function ActiveSessionScreen({
         {session.notes && <p className="workout-muted">{session.notes}</p>}
 
         {hasKnownStats && (
-          <div className="workout-stats-grid">
-            <div className="workout-stat">
-              <b>
-                {formatNumber(session.completed_sets)} / {formatNumber(session.planned_sets)}
-              </b>
-              <span>{t('Подходов')}</span>
+          <>
+            <div className="workout-stats-grid">
+              <div className="workout-stat">
+                <b>
+                  {formatNumber(session.completed_sets)} / {formatNumber(session.working_sets)}
+                </b>
+                <span>{t('Рабочих подходов')}</span>
+              </div>
+              <div className="workout-stat">
+                <b>{plannedVolumeSummary.text}</b>
+                <span>{t('План объём')}</span>
+              </div>
+              <div className="workout-stat">
+                <b>{actualVolumeSummary.text}</b>
+                <span>{t('Факт объём')}</span>
+              </div>
             </div>
-            <div className="workout-stat">
-              <b>{formatVolume(session.planned_volume, formatNumber, t)}</b>
-              <span>{t('План объём')}</span>
-            </div>
-            <div className="workout-stat">
-              <b>{formatVolume(session.actual_volume, formatNumber, t)}</b>
-              <span>{t('Факт объём')}</span>
-            </div>
-          </div>
+            {plannedVolumeSummary.isIncomplete && (
+              <p className="workout-muted">
+                {plannedVolumeSummary.isFullyUnknown
+                  ? t('Плановый вес не указан (подходов без веса: {count}).', {
+                      count: formatNumber(plannedVolumeSummary.unknownSets),
+                    })
+                  : t('Плановый объём неполный · подходов без указанного веса: {count}.', {
+                      count: formatNumber(plannedVolumeSummary.unknownSets),
+                    })}
+              </p>
+            )}
+            {actualVolumeSummary.isIncomplete && (
+              <p className="workout-muted">
+                {actualVolumeSummary.isFullyUnknown
+                  ? t('Вес не указан (подходов без веса: {count}).', {
+                      count: formatNumber(actualVolumeSummary.unknownSets),
+                    })
+                  : t('Объём неполный · подходов без указанного веса: {count}.', {
+                      count: formatNumber(actualVolumeSummary.unknownSets),
+                    })}
+              </p>
+            )}
+          </>
         )}
       </article>
 

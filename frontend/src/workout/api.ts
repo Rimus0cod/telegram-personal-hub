@@ -20,6 +20,7 @@ import type {
   SessionExercise,
   SessionHistoryFilters,
   SessionList,
+  SessionOverviewSummary,
   SessionSet,
   TemplateDetail,
   TemplateList,
@@ -77,6 +78,10 @@ export function createOperationKey(): string {
 // Sessions
 export function getActiveSession(signal?: AbortSignal): Promise<SessionDetail | null> {
   return request<SessionDetail | null>('/workouts/sessions/active', { signal });
+}
+
+export function getSessionsSummary(signal?: AbortSignal): Promise<SessionOverviewSummary> {
+  return request<SessionOverviewSummary>('/workouts/sessions/summary', { signal });
 }
 
 export function getSessionDetail(sessionId: number, signal?: AbortSignal): Promise<SessionDetail> {

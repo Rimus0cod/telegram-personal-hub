@@ -1,4 +1,5 @@
 import type { Translator } from './labels';
+import type { SessionDetail } from './types';
 
 export type NumberFormatter = (value: number, options?: Intl.NumberFormatOptions) => string;
 
@@ -113,4 +114,88 @@ export function formatVolume(
   return t('{value} кг', {
     value: formatNumber(rounded, { maximumFractionDigits: 1 }),
   });
+}
+
+export interface VolumeSummaryInput {
+  volume: number | null | undefined;
+  /** Number of working (or completed working) sets in this aggregate. */
+  totalSets: number;
+  /** Number of those sets with missing (NULL) weight or reps. */
+  unknownSets: number;
+}
+
+export interface FormattedVolumeSummary {
+  /** Formatted volume string, or '—' when all sets in the aggregate have unknown weight. */
+  text: string;
+  /** True when at least one set in the aggregate has unknown weight. */
+  isIncomplete: boolean;
+  /** True when every set in the aggregate (> 0) has unknown weight. */
+  isFullyUnknown: boolean;
+  /** Clamped non-negative count of sets with unknown weight. */
+  unknownSets: number;
+}
+
+/**
+ * Formats an aggregated volume while preserving the distinction between an
+ * explicit 0 kg load and missing (NULL) weights tracked via `unknownSets`.
+ */
+export function formatVolumeSummary(
+  input: VolumeSummaryInput,
+  formatNumber: NumberFormatter,
+  t: Translator,
+): FormattedVolumeSummary {
+  const safeTotal = isValidNumber(input.totalSets) ? Math.max(0, Math.trunc(input.totalSets)) : 0;
+  const safeUnknown = isValidNumber(input.unknownSets)
+    ? Math.max(0, Math.trunc(input.unknownSets))
+    : 0;
+  const isIncomplete = safeUnknown > 0;
+  const isFullyUnknown = safeUnknown > 0 && (safeTotal === 0 || safeUnknown >= safeTotal);
+
+  if (isFullyUnknown || !isValidNumber(input.volume)) {
+    return {
+      text: '—',
+      isIncomplete,
+      isFullyUnknown,
+      unknownSets: safeUnknown,
+    };
+  }
+
+  return {
+    text: formatVolume(input.volume, formatNumber, t),
+    isIncomplete,
+    isFullyUnknown: false,
+    unknownSets: safeUnknown,
+  };
+}
+
+/**
+ * Formats `planned_volume` for a `SessionDetail` using its loaded sets so that
+ * working sets with `target_weight === null` (or missing `target_reps_min`)
+ * are not masked as 0 kg, while warmup sets are excluded.
+ */
+export function formatSessionPlannedVolume(
+  session: Pick<SessionDetail, 'planned_volume' | 'exercises'>,
+  formatNumber: NumberFormatter,
+  t: Translator,
+): FormattedVolumeSummary {
+  let workingSets = 0;
+  let unknownSets = 0;
+  for (const exercise of session.exercises) {
+    for (const setItem of exercise.sets) {
+      if (setItem.set_type === 'warmup') continue;
+      workingSets += 1;
+      if (setItem.target_weight === null || setItem.target_reps_min === null) {
+        unknownSets += 1;
+      }
+    }
+  }
+  return formatVolumeSummary(
+    {
+      volume: session.planned_volume,
+      totalSets: workingSets,
+      unknownSets,
+    },
+    formatNumber,
+    t,
+  );
 }

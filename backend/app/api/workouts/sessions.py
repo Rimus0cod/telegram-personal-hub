@@ -9,7 +9,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import Field, field_validator
-from sqlalchemy import func
+from sqlalchemy import and_, case, func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
@@ -43,6 +43,7 @@ from .schemas import (
     SessionExerciseOut,
     SessionListOut,
     SessionOut,
+    SessionOverviewSummaryOut,
     SessionSetOut,
     SessionSummaryOut,
 )
@@ -210,6 +211,7 @@ def _volumes(sets: list[WorkoutSessionSet]) -> dict:
         "actual_volume": sum(
             row.actual_weight * row.actual_reps for row in actual_known
         ),
+        "unknown_planned_sets": len(working) - len(planned_known),
         "unknown_actual_sets": len(completed_working) - len(actual_known),
     }
 
@@ -595,6 +597,165 @@ def active_session(
         .first()
     )
     return session_out(session) if session is not None else None
+
+
+@router.get("/sessions/summary", response_model=SessionOverviewSummaryOut)
+def get_sessions_summary(
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+):
+    completed_sessions = (
+        db.query(func.count(WorkoutSession.id))
+        .filter(
+            WorkoutSession.user_id == user.id,
+            WorkoutSession.status == "completed",
+        )
+        .scalar()
+        or 0
+    )
+    if completed_sessions == 0:
+        return {
+            "completed_sessions": 0,
+            "planned_working_sets": 0,
+            "completed_working_sets": 0,
+            "planned_volume": 0.0,
+            "actual_volume": 0.0,
+            "unknown_planned_sets": 0,
+            "unknown_actual_sets": 0,
+            "latest_completed": None,
+        }
+
+    agg = (
+        db.query(
+            func.count(WorkoutSessionSet.id).label("planned_working_sets"),
+            func.coalesce(
+                func.sum(
+                    case((WorkoutSessionSet.completed.is_(True), 1), else_=0)
+                ),
+                0,
+            ).label("completed_working_sets"),
+            func.coalesce(
+                func.sum(
+                    case(
+                        (
+                            and_(
+                                WorkoutSessionSet.target_weight.is_not(None),
+                                WorkoutSessionSet.target_reps_min.is_not(None),
+                            ),
+                            WorkoutSessionSet.target_weight
+                            * WorkoutSessionSet.target_reps_min,
+                        ),
+                        else_=0.0,
+                    )
+                ),
+                0.0,
+            ).label("planned_volume"),
+            func.coalesce(
+                func.sum(
+                    case(
+                        (
+                            and_(
+                                WorkoutSessionSet.completed.is_(True),
+                                WorkoutSessionSet.actual_weight.is_not(None),
+                                WorkoutSessionSet.actual_reps.is_not(None),
+                            ),
+                            WorkoutSessionSet.actual_weight
+                            * WorkoutSessionSet.actual_reps,
+                        ),
+                        else_=0.0,
+                    )
+                ),
+                0.0,
+            ).label("actual_volume"),
+            func.coalesce(
+                func.sum(
+                    case(
+                        (
+                            or_(
+                                WorkoutSessionSet.target_weight.is_(None),
+                                WorkoutSessionSet.target_reps_min.is_(None),
+                            ),
+                            1,
+                        ),
+                        else_=0,
+                    )
+                ),
+                0,
+            ).label("unknown_planned_sets"),
+            func.coalesce(
+                func.sum(
+                    case(
+                        (
+                            and_(
+                                WorkoutSessionSet.completed.is_(True),
+                                or_(
+                                    WorkoutSessionSet.actual_weight.is_(None),
+                                    WorkoutSessionSet.actual_reps.is_(None),
+                                ),
+                            ),
+                            1,
+                        ),
+                        else_=0,
+                    )
+                ),
+                0,
+            ).label("unknown_actual_sets"),
+        )
+        .select_from(WorkoutSessionSet)
+        .join(
+            WorkoutSessionExercise,
+            WorkoutSessionSet.session_exercise_id == WorkoutSessionExercise.id,
+        )
+        .join(
+            WorkoutSession,
+            WorkoutSessionExercise.session_id == WorkoutSession.id,
+        )
+        .filter(
+            WorkoutSession.user_id == user.id,
+            WorkoutSession.status == "completed",
+            WorkoutSessionSet.set_type != "warmup",
+        )
+        .one()
+    )
+
+    latest = (
+        db.query(
+            WorkoutSession.id,
+            WorkoutSession.name,
+            WorkoutSession.started_at,
+            WorkoutSession.finished_at,
+            WorkoutSession.duration_seconds,
+        )
+        .filter(
+            WorkoutSession.user_id == user.id,
+            WorkoutSession.status == "completed",
+        )
+        .order_by(WorkoutSession.started_at.desc(), WorkoutSession.id.desc())
+        .first()
+    )
+
+    return {
+        "completed_sessions": int(completed_sessions),
+        "planned_working_sets": int(agg.planned_working_sets or 0),
+        "completed_working_sets": int(agg.completed_working_sets or 0),
+        "planned_volume": float(agg.planned_volume or 0.0),
+        "actual_volume": float(agg.actual_volume or 0.0),
+        "unknown_planned_sets": int(agg.unknown_planned_sets or 0),
+        "unknown_actual_sets": int(agg.unknown_actual_sets or 0),
+        "latest_completed": (
+            {
+                "id": latest.id,
+                "name": latest.name,
+                "started_at": _utc(latest.started_at),
+                "finished_at": (
+                    _utc(latest.finished_at) if latest.finished_at else None
+                ),
+                "duration_seconds": latest.duration_seconds,
+            }
+            if latest is not None
+            else None
+        ),
+    }
 
 
 @router.get("/sessions", response_model=SessionListOut)

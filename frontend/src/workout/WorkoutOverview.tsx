@@ -1,10 +1,18 @@
 import { useState, type FormEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { CalendarDays, Dumbbell, Play, RefreshCw, TrendingUp } from 'lucide-react';
+import {
+  CalendarDays,
+  ChevronRight,
+  Dumbbell,
+  Info,
+  Play,
+  RefreshCw,
+  TrendingUp,
+} from 'lucide-react';
 import { friendlyError } from '../i18n';
 import { useI18n } from '../i18n-provider';
-import { getProgramDetail, getSessionHistory, listPrograms } from './api';
-import { formatDurationSeconds, formatVolume } from './format';
+import { getProgramDetail, getSessionsSummary, listPrograms } from './api';
+import { formatDurationSeconds, formatVolumeSummary } from './format';
 import { DAY_OF_WEEK_LABELS, labelFor } from './labels';
 import { workoutKeys } from './queryKeys';
 import {
@@ -21,6 +29,7 @@ export interface WorkoutOverviewProps {
   activeSessionLoading: boolean;
   startWorkout: StartWorkoutController;
   onOpenActiveSession: () => void;
+  onOpenHistorySession?: (sessionId: number) => void;
 }
 
 export default function WorkoutOverview({
@@ -29,6 +38,7 @@ export default function WorkoutOverview({
   activeSessionLoading,
   startWorkout,
   onOpenActiveSession,
+  onOpenHistorySession,
 }: WorkoutOverviewProps) {
   const { t, formatDate, formatNumber } = useI18n();
   const [freeName, setFreeName] = useState('');
@@ -47,14 +57,23 @@ export default function WorkoutOverview({
     enabled: !!initData && primaryProgramId !== undefined,
   });
 
-  const completedHistory = useQuery({
-    queryKey: workoutKeys.sessions.history({ status: 'completed', limit: 50 }),
-    queryFn: ({ signal }) => getSessionHistory({ status: 'completed', limit: 50 }, signal),
+  const summaryQuery = useQuery({
+    queryKey: workoutKeys.sessions.summary(),
+    queryFn: ({ signal }) => getSessionsSummary(signal),
     enabled: !!initData,
   });
 
   const scheduleState = resolveProgramScheduleState(activeProgramDetail.data);
   const nextScheduled = findNextScheduledWorkout(activeProgramDetail.data);
+  const hasScheduledEntries = Boolean(
+    activeProgramDetail.data &&
+      activeProgramDetail.data.weeks.some(
+        (week) =>
+          week.week_number >= 1 &&
+          week.week_number <= Math.max(1, activeProgramDetail.data.duration_weeks) &&
+          week.schedule.some((entry) => entry.day_of_week >= 1 && entry.day_of_week <= 7),
+      ),
+  );
   const nextScheduledMidday = calendarDateToLocalMidday(nextScheduled?.scheduledDate);
   const programStartMidday = calendarDateToLocalMidday(
     nextScheduled?.programStartDate ?? scheduleState?.startDate,
@@ -65,18 +84,51 @@ export default function WorkoutOverview({
   const formattedProgramStart = programStartMidday
     ? formatDate(programStartMidday, { day: 'numeric', month: 'short' })
     : '';
-  const completedItems = completedHistory.data?.items ?? [];
-  const totalCompletedSets = completedItems.reduce((sum, item) => sum + item.completed_sets, 0);
-  const totalCompletedVolume = completedItems.reduce((sum, item) => sum + item.actual_volume, 0);
-  const latestCompleted = completedItems[0] ?? null;
+  const summary = summaryQuery.data ?? null;
+  const overviewPlannedVolume = summary
+    ? formatVolumeSummary(
+        {
+          volume: summary.planned_volume,
+          totalSets: summary.planned_working_sets,
+          unknownSets: summary.unknown_planned_sets,
+        },
+        formatNumber,
+        t,
+      )
+    : null;
+  const overviewActualVolume = summary
+    ? formatVolumeSummary(
+        {
+          volume: summary.actual_volume,
+          totalSets: summary.completed_working_sets,
+          unknownSets: summary.unknown_actual_sets,
+        },
+        formatNumber,
+        t,
+      )
+    : null;
+  const activeSessionVolume = activeSession
+    ? formatVolumeSummary(
+        {
+          volume: activeSession.actual_volume,
+          totalSets: activeSession.completed_sets,
+          unknownSets: activeSession.unknown_actual_sets,
+        },
+        formatNumber,
+        t,
+      )
+    : null;
+  const latestCompleted = summary?.latest_completed ?? null;
 
   const hasActiveProgram = Boolean(activePrograms.data?.items.length);
   const isOverviewEmpty =
     !activeSession &&
     !hasActiveProgram &&
-    completedItems.length === 0 &&
     !activePrograms.isLoading &&
-    !completedHistory.isLoading;
+    !summaryQuery.isLoading &&
+    !summaryQuery.isError &&
+    summary !== null &&
+    summary.completed_sessions === 0;
 
   function handleStartFree(event: FormEvent) {
     event.preventDefault();
@@ -130,12 +182,15 @@ export default function WorkoutOverview({
             </div>
           </div>
           <p className="workout-meta">
-            {t('Подходов выполнено: {done} из {total}', {
+            {t('Рабочих подходов выполнено: {done} из {total}', {
               done: formatNumber(activeSession.completed_sets),
-              total: formatNumber(activeSession.planned_sets),
+              total: formatNumber(activeSession.working_sets),
             })}
             {' · '}
-            {formatVolume(activeSession.actual_volume, formatNumber, t)}
+            {activeSessionVolume?.text}
+            {activeSessionVolume?.isIncomplete
+              ? ` · ${t('без веса: {count}', { count: formatNumber(activeSessionVolume.unknownSets) })}`
+              : ''}
           </p>
           <button
             type="button"
@@ -216,6 +271,17 @@ export default function WorkoutOverview({
               sets: formatNumber(nextScheduled.entry.planned_sets),
             })}
           </p>
+          {nextScheduled.isBeforeProgramStart && formattedProgramStart && (
+            <div className="workout-info-banner" role="note">
+              <Info size={16} aria-hidden="true" />
+              <p>
+                {t(
+                  'Программа ещё не началась (старт {date}). Вы можете запустить эту тренировку досрочно.',
+                  { date: formattedProgramStart },
+                )}
+              </p>
+            </div>
+          )}
           <button
             type="button"
             className="primary-button workout-open-gym"
@@ -254,7 +320,9 @@ export default function WorkoutOverview({
                   })
                 : scheduleState?.phase === 'completed'
                   ? t('Все запланированные по датам тренировки этой программы завершены.')
-                  : t('В активной программе пока нет тренировок в расписании.')}
+                  : scheduleState?.phase === 'in_progress' && hasScheduledEntries
+                    ? t('Все запланированные тренировки этой программы уже прошли.')
+                    : t('В активной программе пока нет тренировок в расписании.')}
             </p>
           </article>
         )}
@@ -294,56 +362,120 @@ export default function WorkoutOverview({
         </form>
       </article>
 
-      {initData && completedHistory.isLoading && (
+      {initData && summaryQuery.isLoading && (
         <p className="workout-loading">{t('Загружаем статистику…')}</p>
       )}
 
-      {completedHistory.isError && (
+      {summaryQuery.isError && (
         <div className="workout-error-box" role="alert">
           <p>
             {t('Не удалось загрузить статистику тренировок: {error}', {
-              error: friendlyError(completedHistory.error, t),
+              error: friendlyError(summaryQuery.error, t),
             })}
           </p>
+          <button
+            type="button"
+            className="secondary-button compact"
+            disabled={summaryQuery.isFetching}
+            onClick={() => void summaryQuery.refetch()}
+          >
+            {t('Повторить')}
+          </button>
         </div>
       )}
 
-      {completedItems.length > 0 && (
-        <article className="workout-card">
-          <div className="workout-card-head">
-            <TrendingUp size={20} />
-            <h2>{t('Статистика')}</h2>
-          </div>
-          <div className="workout-stats-grid">
-            <div className="workout-stat">
-              <b>
-                {formatNumber(completedItems.length)}
-                {completedHistory.data?.has_more ? '+' : ''}
-              </b>
-              <span>{t('Завершённых')}</span>
+      {!summaryQuery.isLoading &&
+        !summaryQuery.isError &&
+        summary !== null &&
+        summary.completed_sessions === 0 &&
+        !isOverviewEmpty && (
+          <article className="workout-card">
+            <div className="workout-card-head">
+              <TrendingUp size={20} />
+              <h2>{t('Статистика')}</h2>
             </div>
-            <div className="workout-stat">
-              <b>{formatNumber(totalCompletedSets)}</b>
-              <span>{t('Подходов')}</span>
+            <p className="workout-muted">{t('Завершённых тренировок пока нет.')}</p>
+          </article>
+        )}
+
+      {!summaryQuery.isLoading &&
+        !summaryQuery.isError &&
+        summary !== null &&
+        summary.completed_sessions > 0 &&
+        overviewPlannedVolume &&
+        overviewActualVolume && (
+          <article className="workout-card">
+            <div className="workout-card-head">
+              <TrendingUp size={20} />
+              <h2>{t('Статистика')}</h2>
             </div>
-            <div className="workout-stat">
-              <b>{formatVolume(totalCompletedVolume, formatNumber, t)}</b>
-              <span>{t('Объём')}</span>
+            <div className="workout-meta-grid">
+              <div>
+                <small>{t('Завершённых')}</small>
+                <b>{formatNumber(summary.completed_sessions)}</b>
+              </div>
+              <div>
+                <small>{t('Рабочих подходов')}</small>
+                <b>
+                  {formatNumber(summary.completed_working_sets)} /{' '}
+                  {formatNumber(summary.planned_working_sets)}
+                </b>
+              </div>
+              <div>
+                <small>{t('План объём')}</small>
+                <b>{overviewPlannedVolume.text}</b>
+              </div>
+              <div>
+                <small>{t('Факт объём')}</small>
+                <b>{overviewActualVolume.text}</b>
+              </div>
             </div>
-          </div>
-          {latestCompleted && (
-            <p className="workout-meta">
-              {t('Последняя: {name}', { name: latestCompleted.name })} ·{' '}
-              {formatDate(new Date(latestCompleted.started_at), {
-                day: 'numeric',
-                month: 'short',
-              })}
-              {' · '}
-              {formatDurationSeconds(latestCompleted.duration_seconds, formatNumber, t)}
-            </p>
-          )}
-        </article>
-      )}
+            {overviewPlannedVolume.isIncomplete && (
+              <p className="workout-muted">
+                {overviewPlannedVolume.isFullyUnknown
+                  ? t('Плановый вес не указан (подходов без веса: {count}).', {
+                      count: formatNumber(overviewPlannedVolume.unknownSets),
+                    })
+                  : t('Плановый объём неполный · подходов без указанного веса: {count}.', {
+                      count: formatNumber(overviewPlannedVolume.unknownSets),
+                    })}
+              </p>
+            )}
+            {overviewActualVolume.isIncomplete && (
+              <p className="workout-muted">
+                {overviewActualVolume.isFullyUnknown
+                  ? t('Вес не указан (подходов без веса: {count}).', {
+                      count: formatNumber(overviewActualVolume.unknownSets),
+                    })
+                  : t('Объём неполный · подходов без указанного веса: {count}.', {
+                      count: formatNumber(overviewActualVolume.unknownSets),
+                    })}
+              </p>
+            )}
+            {latestCompleted && (
+              <button
+                type="button"
+                className="workout-list-card"
+                onClick={() => onOpenHistorySession?.(latestCompleted.id)}
+              >
+                <div className="workout-card-top">
+                  <strong>{t('Последняя: {name}', { name: latestCompleted.name })}</strong>
+                </div>
+                <small className="workout-muted">
+                  {formatDate(new Date(latestCompleted.started_at), {
+                    day: 'numeric',
+                    month: 'short',
+                  })}
+                  {' · '}
+                  {formatDurationSeconds(latestCompleted.duration_seconds, formatNumber, t)}
+                </small>
+                <span className="workout-card-chevron">
+                  <ChevronRight size={18} />
+                </span>
+              </button>
+            )}
+          </article>
+        )}
 
       {initData && isOverviewEmpty && (
         <div className="workout-empty">

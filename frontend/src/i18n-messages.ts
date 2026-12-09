@@ -610,6 +610,17 @@ export const uk: TranslationTable = {
   'Начало программы: {date}': 'Початок програми: {date}',
   'Текущая неделя: {week} · старт {date}': 'Поточний тиждень: {week} · старт {date}',
   'По датам завершена · старт {date}': 'За датами завершена · старт {date}',
+  'Все запланированные тренировки этой программы уже прошли.': 'Усі заплановані тренування цієї програми вже минули.',
+  'Программа ещё не началась (старт {date}). Вы можете запустить эту тренировку досрочно.': 'Програма ще не почалася (старт {date}). Ви можете запустити це тренування достроково.',
+  'Завершённых тренировок пока нет.': 'Завершених тренувань поки немає.',
+  'Объём неполный · подходов без указанного веса: {count}.': 'Обсяг неповний · підходів без указаної ваги: {count}.',
+  'Вес не указан (подходов без веса: {count}).': 'Вага не вказана (підходів без ваги: {count}).',
+  'Плановый объём неполный · подходов без указанного веса: {count}.': 'Плановий обсяг неповний · підходів без указаної ваги: {count}.',
+  'Плановый вес не указан (подходов без веса: {count}).': 'Планова вага не вказана (підходів без ваги: {count}).',
+  'Не удалось загрузить следующую страницу: {error}': 'Не вдалося завантажити наступну сторінку: {error}',
+  'без веса: {count}': 'без ваги: {count}',
+  'Рабочих подходов': 'Робочих підходів',
+  'Рабочих подходов выполнено: {done} из {total}': 'Робочих підходів виконано: {done} з {total}',
 };
 
 export const en: TranslationTable = {
@@ -1210,6 +1221,17 @@ export const en: TranslationTable = {
   'Начало программы: {date}': 'Program starts: {date}',
   'Текущая неделя: {week} · старт {date}': 'Current week: {week} · started {date}',
   'По датам завершена · старт {date}': 'Dated schedule completed · started {date}',
+  'Все запланированные тренировки этой программы уже прошли.': 'All scheduled workouts in this program have already passed.',
+  'Программа ещё не началась (старт {date}). Вы можете запустить эту тренировку досрочно.': 'This program has not started yet (starts {date}). You can still start this workout early.',
+  'Завершённых тренировок пока нет.': 'No completed workouts yet.',
+  'Объём неполный · подходов без указанного веса: {count}.': 'Incomplete volume · sets without a specified weight: {count}.',
+  'Вес не указан (подходов без веса: {count}).': 'Weight not specified (sets without weight: {count}).',
+  'Плановый объём неполный · подходов без указанного веса: {count}.': 'Incomplete planned volume · sets without a specified weight: {count}.',
+  'Плановый вес не указан (подходов без веса: {count}).': 'Planned weight not specified (sets without weight: {count}).',
+  'Не удалось загрузить следующую страницу: {error}': 'Could not load the next page: {error}',
+  'без веса: {count}': 'no weight: {count}',
+  'Рабочих подходов': 'Working sets',
+  'Рабочих подходов выполнено: {done} из {total}': 'Working sets completed: {done} of {total}',
 };
 
 // Semantic validation keys. Unlike UI copy these carry an explicit Russian
