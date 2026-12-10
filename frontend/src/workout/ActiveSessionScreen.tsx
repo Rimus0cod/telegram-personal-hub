@@ -1,37 +1,25 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import {
-  ArrowLeft,
-  Ban,
-  CheckCircle2,
-  Dumbbell,
-  Info,
-  RefreshCw,
-} from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Ban, CheckCircle2, RefreshCw } from 'lucide-react';
 import { useTelegramBackButton } from '../api/telegram';
 import { useI18n } from '../i18n-provider';
-import {
-  formatRepRange,
-  formatReps,
-  formatRestSeconds,
-  formatRir,
-  formatRpe,
-  formatSessionPlannedVolume,
-  formatVolumeSummary,
-  formatWeight,
-} from './format';
-import {
-  SESSION_EXERCISE_STATUS_LABELS,
-  SESSION_STATUS_LABELS,
-  SET_TYPE_LABELS,
-  labelFor,
-} from './labels';
-import type { SessionDetail, SessionSet } from './types';
+import { formatSessionPlannedVolume, formatVolumeSummary } from './format';
+import type { SessionDetail } from './types';
 import {
   useActiveSessionControl,
   type SessionCloseAction,
   type SessionClosedResult,
 } from './useActiveSessionControl';
+import GymExerciseStrip, {
+  getDefaultExerciseId,
+  sortSessionExercises,
+} from './gym/GymExerciseStrip';
+import GymExerciseWorkspace from './gym/GymExerciseWorkspace';
+import GymHeader from './gym/GymHeader';
+import GymRestTimerSlot from './gym/GymRestTimerSlot';
+import GymSyncBanners from './gym/GymSyncBanners';
+import { clearRestTimerState } from './gym/restTimerPersistence';
 import { useGymSessionController } from './gym/useGymSessionController';
+import { useRestTimer } from './gym/useRestTimer';
 
 export interface ActiveSessionScreenProps {
   session: SessionDetail;
@@ -59,81 +47,6 @@ function getFocusableElements(container: HTMLElement): HTMLElement[] {
   );
 }
 
-function ActiveSessionSetRow({ setItem }: { setItem: SessionSet }) {
-  const { t, formatNumber } = useI18n();
-  const targetRir = formatRir(setItem.target_rir, formatNumber);
-  const targetRpe = formatRpe(setItem.target_rpe, formatNumber);
-  const actualRir = formatRir(setItem.actual_rir, formatNumber);
-  const actualRpe = formatRpe(setItem.actual_rpe, formatNumber);
-
-  const hasPlan =
-    setItem.target_reps_min !== null ||
-    setItem.target_reps_max !== null ||
-    setItem.target_weight !== null ||
-    targetRir !== null ||
-    targetRpe !== null ||
-    setItem.rest_seconds !== null;
-
-  const hasActual =
-    setItem.completed ||
-    setItem.actual_reps !== null ||
-    setItem.actual_weight !== null ||
-    actualRir !== null ||
-    actualRpe !== null;
-
-  return (
-    <div className={`workout-history-set ${setItem.completed ? 'is-completed' : ''}`}>
-      <div className="workout-history-set-head">
-        <span className="workout-set-num">#{formatNumber(setItem.set_number)}</span>
-        <span className="workout-badge">{labelFor(SET_TYPE_LABELS, setItem.set_type, t)}</span>
-        {setItem.completed && (
-          <span className="workout-set-state">
-            <CheckCircle2 size={14} />
-            <span>{t('Выполнено')}</span>
-          </span>
-        )}
-      </div>
-
-      <div className="workout-compare-grid">
-        <div className="workout-compare-col">
-          <small>{t('План')}</small>
-          <span>
-            {hasPlan ? (
-              <>
-                {formatRepRange(setItem.target_reps_min, setItem.target_reps_max, formatNumber)}
-                {' × '}
-                {formatWeight(setItem.target_weight, formatNumber, t)}
-                {targetRir ? ` · ${targetRir}` : ''}
-                {targetRpe ? ` · ${targetRpe}` : ''}
-                {setItem.rest_seconds !== null
-                  ? ` · ${formatRestSeconds(setItem.rest_seconds, formatNumber, t)}`
-                  : ''}
-              </>
-            ) : (
-              '—'
-            )}
-          </span>
-        </div>
-
-        {hasActual && (
-          <div className="workout-compare-col">
-            <small>{t('Факт')}</small>
-            <span>
-              {formatReps(setItem.actual_reps, formatNumber)}
-              {' × '}
-              {formatWeight(setItem.actual_weight, formatNumber, t)}
-              {actualRir ? ` · ${actualRir}` : ''}
-              {actualRpe ? ` · ${actualRpe}` : ''}
-            </span>
-          </div>
-        )}
-      </div>
-
-      {setItem.notes && <p className="workout-muted">{setItem.notes}</p>}
-    </div>
-  );
-}
-
 export default function ActiveSessionScreen({
   session,
   onBack,
@@ -148,11 +61,45 @@ export default function ActiveSessionScreen({
   const triggerElRef = useRef<HTMLButtonElement | null>(null);
   const wasDialogOpenRef = useRef(false);
 
+  const handleSessionClosed = useCallback(
+    (result: SessionClosedResult) => {
+      clearRestTimerState(result.sessionId);
+      onClosed(result);
+    },
+    [onClosed],
+  );
+
   const control = useActiveSessionControl({
     activeSessionId: session.id,
-    onClosed,
+    onClosed: handleSessionClosed,
   });
   const gym = useGymSessionController({ session });
+  const restTimer = useRestTimer({ session });
+  const effectiveSession = gym.effectiveSession;
+
+  const sortedExercises = useMemo(
+    () => sortSessionExercises(effectiveSession.exercises),
+    [effectiveSession.exercises],
+  );
+  const [selectedExerciseId, setSelectedExerciseId] = useState<number | null>(() =>
+    getDefaultExerciseId(sortedExercises),
+  );
+
+  // Reset selected exercise only when switching to another session.
+  useEffect(() => {
+    setSelectedExerciseId(getDefaultExerciseId(sortSessionExercises(gym.effectiveSession.exercises)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session.id]);
+
+  const activeExercise = useMemo(() => {
+    if (sortedExercises.length === 0) return null;
+    if (selectedExerciseId !== null) {
+      const found = sortedExercises.find((ex) => ex.id === selectedExerciseId);
+      if (found) return found;
+    }
+    const defaultId = getDefaultExerciseId(sortedExercises);
+    return sortedExercises.find((ex) => ex.id === defaultId) ?? sortedExercises[0];
+  }, [selectedExerciseId, sortedExercises]);
 
   // Only a confirmation explicitly bound to the currently displayed session.id is valid.
   const activeConfirmation =
@@ -306,47 +253,79 @@ export default function ActiveSessionScreen({
   }
 
   const hasKnownStats =
-    typeof session.working_sets === 'number' && typeof session.completed_sets === 'number';
-  const plannedVolumeSummary = formatSessionPlannedVolume(session, formatNumber, t);
+    typeof effectiveSession.working_sets === 'number' &&
+    typeof effectiveSession.completed_sets === 'number';
+  const plannedVolumeSummary = formatSessionPlannedVolume(effectiveSession, formatNumber, t);
   const actualVolumeSummary = formatVolumeSummary(
     {
-      volume: session.actual_volume,
-      totalSets: session.completed_sets,
-      unknownSets: session.unknown_actual_sets,
+      volume: effectiveSession.actual_volume,
+      totalSets: effectiveSession.completed_sets,
+      unknownSets: effectiveSession.unknown_actual_sets,
     },
     formatNumber,
     t,
   );
 
+  const activeExerciseId = activeExercise?.id ?? null;
+
+  const handleAddSet = useCallback(() => {
+    if (activeExerciseId !== null) {
+      void gym.addSet(activeExerciseId);
+    }
+  }, [activeExerciseId, gym.addSet]);
+
+  const handleRetryAddSet = useCallback(() => {
+    if (activeExerciseId !== null) {
+      void gym.retryAddSet(activeExerciseId);
+    }
+  }, [activeExerciseId, gym.retryAddSet]);
+
+  const handleDismissAddSetError = useCallback(() => {
+    if (activeExerciseId !== null) {
+      gym.dismissAddSetError(activeExerciseId);
+    }
+  }, [activeExerciseId, gym.dismissAddSetError]);
+
+  const handleDeleteSet = useCallback(
+    (setId: number) => {
+      void gym.deleteSet(setId);
+    },
+    [gym.deleteSet],
+  );
+
+  const handleReconcileDeleteSet = useCallback(
+    (setId: number) => {
+      void gym.reconcileDeleteSet(setId);
+    },
+    [gym.reconcileDeleteSet],
+  );
+
+  const visibleControlError =
+    control.error && control.error.sessionId === session.id && !activeConfirmation
+      ? control.error.message
+      : null;
+
   return (
     <section className="workout-active-screen" aria-label={t('Активная тренировка')}>
-      <div className="workout-fullscreen-bar">
-        <button
-          type="button"
-          className="workout-back-button"
-          onClick={handleBackRequest}
-          disabled={isBackBlocked}
-        >
-          <ArrowLeft size={17} />
-          <span>{t('К обзору')}</span>
-        </button>
-        <span className="workout-badge accent">
-          {labelFor(SESSION_STATUS_LABELS, session.status, t)}
-        </span>
-      </div>
+      <GymHeader
+        session={effectiveSession}
+        syncStatus={gym.syncStatus}
+        pendingCount={gym.pendingCount}
+        conflictCount={gym.conflicts.length}
+        validationBlockedCount={gym.validationBlocked.length}
+        isPersisted={gym.isPersisted}
+        retryMetadataHealth={gym.retryMetadataHealth}
+        persistenceError={gym.persistenceError}
+        isRateLimited={gym.isRateLimited}
+        isBackBlocked={isBackBlocked}
+        onBack={handleBackRequest}
+        onRequestFinish={(trigger) => openConfirm('finish', trigger)}
+      />
 
       <article className="workout-active-card">
-        <div className="workout-active-head">
-          <Dumbbell size={20} />
-          <div>
-            <span className="workout-eyebrow">{t('Активная тренировка')}</span>
-            <h1>{session.name}</h1>
-          </div>
-        </div>
-
         <p className="workout-meta">
           {t('Начало: {date}', {
-            date: formatDate(new Date(session.started_at), {
+            date: formatDate(new Date(effectiveSession.started_at), {
               day: 'numeric',
               month: 'short',
               year: 'numeric',
@@ -356,14 +335,15 @@ export default function ActiveSessionScreen({
           })}
         </p>
 
-        {session.notes && <p className="workout-muted">{session.notes}</p>}
+        {effectiveSession.notes && <p className="workout-muted">{effectiveSession.notes}</p>}
 
         {hasKnownStats && (
           <>
             <div className="workout-stats-grid">
               <div className="workout-stat">
                 <b>
-                  {formatNumber(session.completed_sets)} / {formatNumber(session.working_sets)}
+                  {formatNumber(effectiveSession.completed_sets)} /{' '}
+                  {formatNumber(effectiveSession.working_sets)}
                 </b>
                 <span>{t('Рабочих подходов')}</span>
               </div>
@@ -402,95 +382,73 @@ export default function ActiveSessionScreen({
         )}
       </article>
 
-      <div className="workout-info-banner" role="note">
-        <Info size={18} />
-        <p>
-          {t(
-            'Полноценный Gym Mode (ввод фактических подходов и таймер отдыха) пока не реализован. Здесь можно просмотреть план и завершить или отменить текущую тренировку.',
-          )}
-        </p>
-      </div>
+      <GymSyncBanners
+        retryMetadataHealth={gym.retryMetadataHealth}
+        unrecoverableAcknowledged={gym.unrecoverableAcknowledged}
+        isPersisted={gym.isPersisted}
+        persistenceError={gym.persistenceError}
+        isRateLimited={gym.isRateLimited}
+        pausedUntilMs={gym.pausedUntilMs}
+        conflicts={gym.conflicts}
+        validationBlocked={gym.validationBlocked}
+        syncStatus={gym.syncStatus}
+        pendingCount={gym.pendingCount}
+        controlErrorMessage={visibleControlError}
+        isBackBlocked={isBackBlocked}
+        onAcknowledgeUnrecoverable={gym.acknowledgeUnrecoverableRetryMetadata}
+        onRecoverRetryPersistence={gym.recoverRetryPersistence}
+        onResolveConflict={gym.resolveConflict}
+        onRetryValidationBlocked={gym.retryValidationBlocked}
+        onRetryAll={gym.retryAll}
+        onRetryClose={() => void control.retry(session.id)}
+      />
 
-      {gym.retryMetadataHealth === 'retry_metadata_unrecoverable' && (
-        <div className="workout-error-box" role="alert">
-          <p>
-            {t(
-              'Срок серверного ограничения Retry-After неизвестен. Автоматическая синхронизация приостановлена. Локальные изменения не будут отправлены до безопасного восстановления.',
-            )}
-          </p>
-          {!gym.unrecoverableAcknowledged ? (
-            <button
-              type="button"
-              className="secondary-button compact"
-              onClick={() => gym.acknowledgeUnrecoverableRetryMetadata()}
-            >
-              <span>{t('Понятно')}</span>
-            </button>
-          ) : (
-            <p className="workout-muted">
-              {t('Ознакомление подтверждено. Автоматическая отправка по-прежнему заблокирована.')}
-            </p>
-          )}
-        </div>
-      )}
+      <GymRestTimerSlot
+        status={restTimer.status}
+        remainingSeconds={restTimer.remainingSeconds}
+        durationSeconds={restTimer.durationSeconds}
+        defaultRestSeconds={restTimer.defaultRestSeconds}
+        setNumber={restTimer.setNumber}
+        exerciseName={restTimer.exerciseName}
+        storageError={restTimer.storageError}
+        onPause={restTimer.pause}
+        onResume={restTimer.resume}
+        onSkip={restTimer.skip}
+        onDismissCompleted={restTimer.dismissCompleted}
+        onChangeDefaultSeconds={restTimer.updateDefaultRestSeconds}
+      />
 
-      {!gym.isPersisted && (
-        <div className="workout-error-box" role="alert">
-          <p>
-            {gym.persistenceError ??
-              t(
-                'Не удалось сохранить локальные изменения на устройстве. Не закрывайте приложение, чтобы не потерять данные.',
-              )}
-          </p>
-        </div>
-      )}
+      <GymExerciseStrip
+        exercises={sortedExercises}
+        selectedExerciseId={activeExercise?.id ?? null}
+        onSelectExercise={setSelectedExerciseId}
+      />
 
-      {control.error && control.error.sessionId === session.id && !activeConfirmation && (
-        <div className="workout-error-box" role="alert">
-          <p>{control.error.message}</p>
-          <button
-            type="button"
-            className="secondary-button compact"
-            disabled={isBackBlocked}
-            onClick={() => void control.retry(session.id)}
-          >
-            <RefreshCw size={14} />
-            <span>{t('Повторить')}</span>
-          </button>
-        </div>
-      )}
-
-      {session.exercises.length === 0 ? (
-        <div className="workout-empty">
-          <Dumbbell size={22} />
-          <b>{t('Упражнений пока нет')}</b>
-          <small>
-            {t('Эта тренировка начата без заранее заданных упражнений.')}
-          </small>
-        </div>
-      ) : (
-        <div className="workout-detail">
-          {session.exercises.map((exercise) => (
-            <article key={exercise.id} className="workout-card">
-              <div className="workout-card-top">
-                <h3>{exercise.exercise_name}</h3>
-                <span className="workout-badge">
-                  {labelFor(SESSION_EXERCISE_STATUS_LABELS, exercise.status, t)}
-                </span>
-              </div>
-              {exercise.notes && <p className="workout-muted">{exercise.notes}</p>}
-              {exercise.sets.length === 0 ? (
-                <p className="workout-muted">{t('Подходы не заданы.')}</p>
-              ) : (
-                <div className="workout-sets-list">
-                  {exercise.sets.map((setItem) => (
-                    <ActiveSessionSetRow key={setItem.id} setItem={setItem} />
-                  ))}
-                </div>
-              )}
-            </article>
-          ))}
-        </div>
+      {activeExercise && (
+        <GymExerciseWorkspace
+          sessionId={effectiveSession.id}
+          exercise={activeExercise}
+          syncStatus={gym.syncStatus}
+          isClosing={gym.isClosing}
+          isRateLimited={gym.isRateLimited}
+          isMetadataUnrecoverable={gym.retryMetadataHealth === 'retry_metadata_unrecoverable'}
+          setErrors={gym.setErrors}
+          conflicts={gym.conflicts}
+          validationBlocked={gym.validationBlocked}
+          addSetState={gym.addSetStateByExercise[activeExercise.id]}
+          deleteSetStateById={gym.deleteSetStateById}
+          inFlightSetIds={gym.inFlightSetIds}
+          onUpdateFields={gym.updateSetFields}
+          onFlushSet={gym.flushSet}
+          onToggleCompleted={gym.toggleSetCompleted}
+          onRetryValidationBlocked={gym.retryValidationBlocked}
+          onAddSet={handleAddSet}
+          onRetryAddSet={handleRetryAddSet}
+          onDismissAddSetError={handleDismissAddSetError}
+          onDeleteSet={handleDeleteSet}
+          onReconcileDeleteSet={handleReconcileDeleteSet}
+          onDismissDeleteSetError={gym.dismissDeleteSetError}
+        />
       )}
 
       <div className="workout-session-actions">

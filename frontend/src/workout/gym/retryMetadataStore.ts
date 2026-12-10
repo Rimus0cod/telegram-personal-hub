@@ -41,6 +41,7 @@ export interface PersistedDraftsRecord {
   envelopeSeq: number;
   updatedAt: number;
   drafts: PersistedSetDraft[];
+  extraFields?: Record<string, unknown>;
 }
 
 export interface DraftsReadResult {
@@ -50,6 +51,7 @@ export interface DraftsReadResult {
   error: string | null;
   drafts: PersistedSetDraft[];
   envelopeSeq: number | null;
+  extraFields?: Record<string, unknown>;
 }
 
 export interface DraftsWriteResult {
@@ -547,6 +549,11 @@ export function createIndexedDbRetryMetadataBackend(): RetryMetadataBackend {
               }
               const valid = r.drafts.filter(isValidPersistedDraft);
               const corrupted = valid.length !== r.drafts.length;
+              const rawExtra = (r as { extraFields?: unknown }).extraFields;
+              const extraFields =
+                rawExtra && typeof rawExtra === 'object' && !Array.isArray(rawExtra)
+                  ? (rawExtra as Record<string, unknown>)
+                  : undefined;
               finish({
                 available: true,
                 found: true,
@@ -554,6 +561,7 @@ export function createIndexedDbRetryMetadataBackend(): RetryMetadataBackend {
                 error: corrupted ? 'Часть черновиков в IndexedDB повреждена.' : null,
                 drafts: valid,
                 envelopeSeq: r.envelopeSeq,
+                ...(extraFields ? { extraFields } : {}),
               });
             };
             req.onerror = () => {

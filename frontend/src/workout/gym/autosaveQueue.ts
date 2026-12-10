@@ -661,8 +661,13 @@ export function savePersistedQueue(
       ? (options.rateLimitMessage ?? null)
       : null;
 
+  const hasExtraFields =
+    options.extraFields !== undefined && Object.keys(options.extraFields).length > 0;
   const hasNothingToPersist =
-    drafts.length === 0 && rateLimitUntilMs === null && rateLimitOverflowError === null;
+    drafts.length === 0 &&
+    rateLimitUntilMs === null &&
+    rateLimitOverflowError === null &&
+    !hasExtraFields;
 
   if (!storage) {
     return {

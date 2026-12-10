@@ -1,12 +1,16 @@
 import type { QueryClient } from '@tanstack/react-query';
 import { ApiError, MAX_SAFE_TIMESTAMP_MS } from '../../api/client';
 import {
+  addSessionSet,
   completeSessionSet,
+  createOperationKey,
+  deleteSessionSet,
+  getSessionDetail,
   patchSessionSetActual,
   uncompleteSessionSet,
 } from '../api';
 import { workoutKeys } from '../queryKeys';
-import type { SessionDetail, SessionSet } from '../types';
+import type { AddSessionSetInput, SessionDetail, SessionSet } from '../types';
 import {
   applyDraftsToSession,
   areActualFieldsEqual,
@@ -35,7 +39,12 @@ import {
   type RetryMetadataBackend,
   type RetryMetadataReadKind,
 } from './retryMetadataStore';
-import { applySetUpdateToSession, syncSessionCaches } from './sessionReducer';
+import {
+  applySetAddedToSession,
+  applySetDeletedFromSession,
+  applySetUpdateToSession,
+  syncSessionCaches,
+} from './sessionReducer';
 
 export type GymSyncStatus =
   | 'saved'
@@ -83,6 +92,59 @@ export interface FlushResult {
   errorMessage?: string;
 }
 
+export interface AddSetOptions {
+  operationKey?: string;
+  payload?: Omit<AddSessionSetInput, 'operation_key'>;
+}
+
+export interface AddSetExerciseState {
+  status: 'in_flight' | 'failed_ambiguous' | 'failed_error';
+  operationKey: string;
+  errorMessage: string | null;
+}
+
+export interface DeleteSetState {
+  status: 'deleting' | 'ambiguous_unresolved' | 'error';
+  errorMessage: string | null;
+}
+
+export type AddSetResult =
+  | { ok: true; set: SessionSet }
+  | {
+      ok: false;
+      reason:
+        | 'controller_disposed'
+        | 'session_closing'
+        | 'auth_expired'
+        | 'session_invalidated'
+        | 'rate_limited'
+        | 'payload_mismatch'
+        | 'persistence_corrupted'
+        | 'retry_metadata_unrecoverable'
+        | 'error';
+      errorMessage: string;
+    };
+
+export type DeleteSetResult =
+  | { ok: true; deleted: true }
+  | {
+      ok: false;
+      reason:
+        | 'controller_disposed'
+        | 'session_closing'
+        | 'set_in_flight'
+        | 'set_blocked'
+        | 'already_deleting'
+        | 'auth_expired'
+        | 'session_invalidated'
+        | 'rate_limited'
+        | 'persistence_corrupted'
+        | 'retry_metadata_unrecoverable'
+        | 'ambiguous_unresolved'
+        | 'error';
+      errorMessage: string;
+    };
+
 export interface GymControllerSnapshot {
   version: number;
   syncStatus: GymSyncStatus;
@@ -99,6 +161,9 @@ export interface GymControllerSnapshot {
   isPersisted: boolean;
   isRateLimited: boolean;
   pausedUntilMs: number | null;
+  addSetStateByExercise: Record<number, AddSetExerciseState>;
+  deleteSetStateById: Record<number, DeleteSetState>;
+  inFlightSetIds: number[];
 }
 
 export interface GymSessionControllerOptions {
@@ -188,11 +253,86 @@ interface InFlightOperation {
   owner: GymSessionController;
 }
 
+interface StructuralAddRecord {
+  operationKey: string;
+  exerciseId: number;
+  payload: Omit<AddSessionSetInput, 'operation_key'>;
+  payloadKey: string;
+  status: 'in_flight' | 'confirmed' | 'failed_ambiguous' | 'failed_error';
+  errorMessage: string | null;
+  confirmedSet: SessionSet | null;
+  promise: Promise<AddSetResult> | null;
+}
+
+interface StructuralDeleteRecord {
+  setId: number;
+  status: 'deleting' | 'confirmed' | 'ambiguous_unresolved' | 'error';
+  errorMessage: string | null;
+  promise: Promise<DeleteSetResult> | null;
+}
+
+interface PersistedStructuralAdd {
+  operationKey: string;
+  exerciseId: number;
+  payload: Omit<AddSessionSetInput, 'operation_key'>;
+  status: 'in_flight' | 'failed_ambiguous';
+  errorMessage: string | null;
+}
+
+function parsePersistedStructuralAdds(
+  extraFields: Record<string, unknown>,
+): PersistedStructuralAdd[] {
+  const raw = extraFields.pendingStructuralAdds;
+  if (!Array.isArray(raw)) return [];
+  const result: PersistedStructuralAdd[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    if (
+      typeof obj.operationKey !== 'string' ||
+      !obj.operationKey ||
+      typeof obj.exerciseId !== 'number' ||
+      !Number.isFinite(obj.exerciseId) ||
+      !obj.payload ||
+      typeof obj.payload !== 'object'
+    ) {
+      continue;
+    }
+    const status = obj.status === 'in_flight' || obj.status === 'failed_ambiguous'
+      ? obj.status
+      : 'failed_ambiguous';
+    result.push({
+      operationKey: obj.operationKey,
+      exerciseId: obj.exerciseId,
+      payload: obj.payload as Omit<AddSessionSetInput, 'operation_key'>,
+      status,
+      errorMessage: typeof obj.errorMessage === 'string' ? obj.errorMessage : null,
+    });
+  }
+  return result;
+}
+
+function canonicalAddSetPayloadKey(
+  payload: Omit<AddSessionSetInput, 'operation_key'>,
+): string {
+  const entries = Object.entries(payload)
+    .filter(([, value]) => value !== undefined)
+    .sort(([a], [b]) => a.localeCompare(b));
+  return JSON.stringify(Object.fromEntries(entries));
+}
+
 class SessionSyncCoordinator {
   readonly sessionId: number;
   activeController: GymSessionController | null = null;
   readonly inFlightBySetId = new Map<number, InFlightOperation>();
   readonly confirmedServerSets = new Map<number, SessionSet>();
+  readonly structuralAdds = new Map<string, StructuralAddRecord>();
+  readonly inFlightAddByExerciseId = new Map<number, string>();
+  readonly latestFailedAddByExerciseId = new Map<number, string>();
+  readonly confirmedAddedSets = new Map<number, { exerciseId: number; set: SessionSet }>();
+  readonly structuralDeletes = new Map<number, StructuralDeleteRecord>();
+  readonly confirmedDeletedSetIds = new Set<number>();
+  readonly inFlightStructuralPromises = new Set<Promise<unknown>>();
   lifecycleState: SessionLifecycleState = 'active';
   closeAction: 'finish' | 'abandon' | null = null;
 
@@ -228,6 +368,7 @@ class SessionSyncCoordinator {
   private pendingIdbDraftWrite: {
     seq: number;
     drafts: PersistedSetDraft[];
+    extraFields: Record<string, unknown>;
     updatedAt: number;
   } | null = null;
   private idbDraftWriterPromise: Promise<void> | null = null;
@@ -636,7 +777,11 @@ class SessionSyncCoordinator {
     return this.trackMetadataOp(op);
   }
 
-  scheduleIdbDraftWrite(seq: number, drafts: PersistedSetDraft[]): void {
+  scheduleIdbDraftWrite(
+    seq: number,
+    drafts: PersistedSetDraft[],
+    extraFields: Record<string, unknown> = {},
+  ): void {
     if (
       this.lifecycleState === 'closed' ||
       this.cleanupState === 'pending' ||
@@ -653,6 +798,7 @@ class SessionSyncCoordinator {
         ...(d.baseServerFields ? { baseServerFields: { ...d.baseServerFields } } : {}),
         ...(d.rejectedFields ? { rejectedFields: [...d.rejectedFields] } : {}),
       })),
+      extraFields: { ...extraFields },
       updatedAt: Date.now(),
     };
     if (this.idbDraftWriterPromise) {
@@ -671,8 +817,9 @@ class SessionSyncCoordinator {
           break;
         }
         try {
+          const hasExtraFields = Object.keys(job.extraFields).length > 0;
           const res =
-            job.drafts.length === 0
+            job.drafts.length === 0 && !hasExtraFields
               ? await this.retryBackend.removeDrafts!(this.sessionId)
               : await this.retryBackend.writeDrafts!(this.sessionId, {
                   version: 1,
@@ -680,6 +827,7 @@ class SessionSyncCoordinator {
                   envelopeSeq: job.seq,
                   updatedAt: job.updatedAt,
                   drafts: job.drafts,
+                  ...(hasExtraFields ? { extraFields: job.extraFields } : {}),
                 });
           if (job.seq === this.latestDraftWriteSeq && this.pendingIdbDraftWrite === null) {
             this.lastIdbDraftOk = res.ok;
@@ -712,9 +860,81 @@ class SessionSyncCoordinator {
   }
 
   async waitForAllInFlight(): Promise<void> {
-    while (this.inFlightBySetId.size > 0) {
-      await Promise.all(Array.from(this.inFlightBySetId.values()).map((op) => op.promise));
+    while (this.inFlightBySetId.size > 0 || this.inFlightStructuralPromises.size > 0) {
+      const promises: Promise<unknown>[] = [
+        ...Array.from(this.inFlightBySetId.values()).map((op) => op.promise),
+        ...Array.from(this.inFlightStructuralPromises),
+      ];
+      await Promise.all(promises);
     }
+  }
+
+  hydratePersistedStructuralAdds(extraFields?: Record<string, unknown>): boolean {
+    if (!extraFields) return false;
+    const persistedAdds = parsePersistedStructuralAdds(extraFields);
+    let hydratedAny = false;
+    for (const item of persistedAdds) {
+      if (!this.structuralAdds.has(item.operationKey)) {
+        this.structuralAdds.set(item.operationKey, {
+          operationKey: item.operationKey,
+          exerciseId: item.exerciseId,
+          payload: item.payload,
+          payloadKey: canonicalAddSetPayloadKey(item.payload),
+          status: 'failed_ambiguous',
+          errorMessage:
+            item.errorMessage ??
+            'Предыдущая попытка добавить подход не получила подтверждения.',
+          confirmedSet: null,
+          promise: null,
+        });
+        this.latestFailedAddByExerciseId.set(item.exerciseId, item.operationKey);
+        hydratedAny = true;
+      }
+    }
+    if (hydratedAny) {
+      this.syncStructuralAddsToEnvelope();
+    }
+    return hydratedAny;
+  }
+
+  syncStructuralAddsToEnvelope(): void {
+    const pending: PersistedStructuralAdd[] = [];
+    for (const rec of this.structuralAdds.values()) {
+      if (rec.status === 'in_flight' || rec.status === 'failed_ambiguous') {
+        pending.push({
+          operationKey: rec.operationKey,
+          exerciseId: rec.exerciseId,
+          payload: rec.payload,
+          status: rec.status,
+          errorMessage: rec.errorMessage,
+        });
+      }
+    }
+    if (pending.length > 0) {
+      this.extraEnvelopeFields = {
+        ...this.extraEnvelopeFields,
+        pendingStructuralAdds: pending,
+      };
+    } else if ('pendingStructuralAdds' in this.extraEnvelopeFields) {
+      const nextExtra = { ...this.extraEnvelopeFields };
+      delete nextExtra.pendingStructuralAdds;
+      this.extraEnvelopeFields = nextExtra;
+    }
+  }
+
+  hasPendingStructuralWork(): boolean {
+    if (this.inFlightStructuralPromises.size > 0) return true;
+    for (const addRec of this.structuralAdds.values()) {
+      if (addRec.status === 'in_flight' || addRec.status === 'failed_ambiguous') {
+        return true;
+      }
+    }
+    for (const delRec of this.structuralDeletes.values()) {
+      if (delRec.status === 'deleting' || delRec.status === 'ambiguous_unresolved') {
+        return true;
+      }
+    }
+    return false;
   }
 
   hasPendingOrFailedCleanup(): boolean {
@@ -732,6 +952,7 @@ class SessionSyncCoordinator {
       this.lifecycleState === 'closed' &&
       this.activeController === null &&
       this.inFlightBySetId.size === 0 &&
+      this.inFlightStructuralPromises.size === 0 &&
       this.retryMetadataHydrationPromise === null &&
       this.pendingMetadataOps.size === 0 &&
       !this.hasPendingOrFailedCleanup()
@@ -892,6 +1113,12 @@ class SessionSyncCoordinator {
     this.authExpired = false;
     this.sessionInvalidated = false;
     this.confirmedServerSets.clear();
+    this.structuralAdds.clear();
+    this.inFlightAddByExerciseId.clear();
+    this.latestFailedAddByExerciseId.clear();
+    this.confirmedAddedSets.clear();
+    this.structuralDeletes.clear();
+    this.confirmedDeletedSetIds.clear();
     this.extraEnvelopeFields = {};
 
     const targetStorage =
@@ -1045,6 +1272,12 @@ export class GymSessionController {
         reconciled.envelopeSeq,
       );
       if (this.applyPersistedDraftItems(reconciled.drafts)) {
+        if (!reconciled.corrupted) {
+          this.persistenceCorrupted = false;
+          this.persistenceError = null;
+        }
+      }
+      if (this.coordinator.hydratePersistedStructuralAdds(this.coordinator.idbDraftsResult.extraFields)) {
         if (!reconciled.corrupted) {
           this.persistenceCorrupted = false;
           this.persistenceError = null;
@@ -1523,6 +1756,56 @@ export class GymSessionController {
       }
     }
 
+    const addSetStateByExercise: Record<number, AddSetExerciseState> = {};
+    for (const [exerciseId, opKey] of this.coordinator.inFlightAddByExerciseId.entries()) {
+      addSetStateByExercise[exerciseId] = {
+        status: 'in_flight',
+        operationKey: opKey,
+        errorMessage: null,
+      };
+    }
+    for (const [exerciseId, opKey] of this.coordinator.latestFailedAddByExerciseId.entries()) {
+      if (exerciseId in addSetStateByExercise) continue;
+      const rec = this.coordinator.structuralAdds.get(opKey);
+      if (rec && (rec.status === 'failed_ambiguous' || rec.status === 'failed_error')) {
+        addSetStateByExercise[exerciseId] = {
+          status: rec.status,
+          operationKey: opKey,
+          errorMessage: rec.errorMessage,
+        };
+      }
+    }
+
+    const deleteSetStateById: Record<number, DeleteSetState> = {};
+    for (const [setId, delRec] of this.coordinator.structuralDeletes.entries()) {
+      if (
+        delRec.status === 'deleting' ||
+        delRec.status === 'ambiguous_unresolved' ||
+        delRec.status === 'error'
+      ) {
+        deleteSetStateById[setId] = {
+          status: delRec.status,
+          errorMessage: delRec.errorMessage,
+        };
+      }
+    }
+
+    const inFlightSetIds = Array.from(
+      new Set<number>([
+        ...this.inFlightBySetId.keys(),
+        ...this.coordinator.inFlightBySetId.keys(),
+      ]),
+    );
+
+    const hasStructuralInFlight = this.coordinator.inFlightStructuralPromises.size > 0;
+    const hasStructuralErrors =
+      Object.values(addSetStateByExercise).some(
+        (s) => s.status === 'failed_ambiguous' || s.status === 'failed_error',
+      ) ||
+      Object.values(deleteSetStateById).some(
+        (s) => s.status === 'ambiguous_unresolved' || s.status === 'error',
+      );
+
     const now = Date.now();
     const pausedUntilMs = this.getEffectivePauseUntil(now);
     const isRateLimited = this.isRateLimitActive(now) || this.isRateLimitOverflowBlocked();
@@ -1531,7 +1814,8 @@ export class GymSessionController {
       Object.keys(this.setErrors).length > 0 ||
       validationBlocked.length > 0 ||
       this.isRateLimitOverflowBlocked() ||
-      this.isRetryPersistenceBlocked();
+      this.isRetryPersistenceBlocked() ||
+      hasStructuralErrors;
 
     const syncStatus: GymSyncStatus = this.authExpired
       ? 'auth_expired'
@@ -1545,6 +1829,7 @@ export class GymSessionController {
             ? 'offline_queued'
             : this.inFlightBySetId.size > 0 ||
                 this.coordinator.inFlightBySetId.size > 0 ||
+                hasStructuralInFlight ||
                 this.debounceTimers.size > 0 ||
                 this.readyQueue.length > 0 ||
                 pendingCount > 0
@@ -1580,6 +1865,9 @@ export class GymSessionController {
       isPersisted: this.isPersisted,
       isRateLimited,
       pausedUntilMs,
+      addSetStateByExercise,
+      deleteSetStateById,
+      inFlightSetIds,
     };
     return this.snapshotCache;
   };
@@ -1638,7 +1926,11 @@ export class GymSessionController {
     this.coordinator.lastLocalStorageDraftError = result.error;
 
     if (this.coordinator.hasIdbDraftsBackend()) {
-      this.coordinator.scheduleIdbDraftWrite(seq, toPersist);
+      this.coordinator.scheduleIdbDraftWrite(
+        seq,
+        toPersist,
+        this.coordinator.extraEnvelopeFields,
+      );
       // Honest durability: while localStorage failed, isPersisted stays false until
       // IndexedDB commits `seq` (updated asynchronously via onDraftPersistenceStateChanged).
       this.isPersisted = result.ok;
@@ -1748,6 +2040,12 @@ export class GymSessionController {
     const wasHydrated = this.hydrated;
 
     for (const [setId, incoming] of incomingSets.entries()) {
+      if (this.coordinator.confirmedDeletedSetIds.has(setId)) {
+        continue;
+      }
+      if (this.coordinator.confirmedAddedSets.has(setId)) {
+        this.coordinator.confirmedAddedSets.delete(setId);
+      }
       const confirmed =
         this.confirmedSets.get(setId) ?? this.coordinator.confirmedServerSets.get(setId);
       if (confirmed) {
@@ -1765,8 +2063,21 @@ export class GymSessionController {
         this.serverSets.set(setId, incoming);
       }
     }
+    for (const [addedId, addedEntry] of this.coordinator.confirmedAddedSets.entries()) {
+      if (
+        !this.coordinator.confirmedDeletedSetIds.has(addedId) &&
+        !this.serverSets.has(addedId)
+      ) {
+        this.serverSets.set(addedId, addedEntry.set);
+      }
+    }
     for (const setId of Array.from(this.serverSets.keys())) {
-      if (!incomingSets.has(setId) && !this.confirmedSets.has(setId)) {
+      if (
+        this.coordinator.confirmedDeletedSetIds.has(setId) ||
+        (!incomingSets.has(setId) &&
+          !this.confirmedSets.has(setId) &&
+          !this.coordinator.confirmedAddedSets.has(setId))
+      ) {
         this.serverSets.delete(setId);
       }
     }
@@ -1795,6 +2106,17 @@ export class GymSessionController {
           ...loaded.extraFields,
           ...this.coordinator.extraEnvelopeFields,
         };
+        if (this.coordinator.hydratePersistedStructuralAdds(loaded.extraFields)) {
+          changed = true;
+        }
+      }
+      if (
+        this.coordinator.idbDraftsHydrated &&
+        this.coordinator.hydratePersistedStructuralAdds(
+          this.coordinator.idbDraftsResult?.extraFields,
+        )
+      ) {
+        changed = true;
       }
       if (reconciled.corrupted) {
         this.persistenceCorrupted = true;
@@ -1875,9 +2197,27 @@ export class GymSessionController {
 
   getEffectiveSession(session: SessionDetail): SessionDetail {
     let baseSession = session;
+    if (this.coordinator.confirmedDeletedSetIds.size > 0) {
+      for (const deletedId of this.coordinator.confirmedDeletedSetIds) {
+        baseSession = applySetDeletedFromSession(baseSession, deletedId);
+      }
+    }
+    if (this.coordinator.confirmedAddedSets.size > 0) {
+      for (const addedEntry of this.coordinator.confirmedAddedSets.values()) {
+        if (!this.coordinator.confirmedDeletedSetIds.has(addedEntry.set.id)) {
+          baseSession = applySetAddedToSession(
+            baseSession,
+            addedEntry.exerciseId,
+            addedEntry.set,
+          );
+        }
+      }
+    }
     if (this.confirmedSets.size > 0) {
       for (const confirmed of this.confirmedSets.values()) {
-        baseSession = applySetUpdateToSession(baseSession, confirmed);
+        if (!this.coordinator.confirmedDeletedSetIds.has(confirmed.id)) {
+          baseSession = applySetUpdateToSession(baseSession, confirmed);
+        }
       }
     }
     return applyDraftsToSession(baseSession, this.drafts);
@@ -2079,9 +2419,15 @@ export class GymSessionController {
       this.coordinator.inFlightBySetId.size < this.maxConcurrent &&
       this.readyQueue.length > 0
     ) {
-      const nextIndex = this.readyQueue.findIndex(
-        (id) => !this.coordinator.isSetInFlight(id) && !blockedInFlight.has(id),
-      );
+      const nextIndex = this.readyQueue.findIndex((id) => {
+        if (this.coordinator.isSetInFlight(id) || blockedInFlight.has(id)) return false;
+        if (this.coordinator.confirmedDeletedSetIds.has(id)) return false;
+        const delState = this.coordinator.structuralDeletes.get(id);
+        if (delState && (delState.status === 'deleting' || delState.status === 'ambiguous_unresolved')) {
+          return false;
+        }
+        return true;
+      });
       if (nextIndex === -1) break;
       const [setId] = this.readyQueue.splice(nextIndex, 1);
       const draft = this.drafts.get(setId);
@@ -2321,6 +2667,15 @@ export class GymSessionController {
           }
         }
 
+        if (this.coordinator.confirmedDeletedSetIds.has(setId)) {
+          // Set was confirmed deleted while PATCH/complete was in flight; never resurrect it.
+          this.drafts.delete(setId);
+          this.confirmedSets.delete(setId);
+          this.coordinator.confirmedServerSets.delete(setId);
+          this.serverSets.delete(setId);
+          this.persistDrafts();
+          return;
+        }
         if (didMutate) {
           syncSessionCaches(this.queryClient, this.sessionId, (current) =>
             applySetUpdateToSession(current, updatedSet),
@@ -2837,6 +3192,935 @@ export class GymSessionController {
     }
   }
 
+  private markSetConfirmedDeleted(setId: number): void {
+    this.coordinator.confirmedDeletedSetIds.add(setId);
+    this.coordinator.structuralDeletes.delete(setId);
+    this.coordinator.confirmedAddedSets.delete(setId);
+    this.coordinator.confirmedServerSets.delete(setId);
+
+    const active = this.coordinator.activeController;
+    if (active && !active.isDisposed()) {
+      active.clearDeletedSetLocalState(setId);
+    } else {
+      this.clearDeletedSetLocalState(setId);
+    }
+
+    if (this.coordinator.lifecycleState !== 'closed') {
+      syncSessionCaches(this.queryClient, this.sessionId, (current) =>
+        applySetDeletedFromSession(current, setId),
+      );
+    }
+  }
+
+  private clearDeletedSetLocalState(setId: number): void {
+    this.clearDebounceTimer(setId);
+    this.removeFromReadyQueue(setId);
+    this.drafts.delete(setId);
+    this.confirmedSets.delete(setId);
+    this.serverSets.delete(setId);
+    this.consecutive422Count.delete(setId);
+    this.preserveErrorAfterPartialRecovery.delete(setId);
+    if (setId in this.setErrors) {
+      const nextErrors = { ...this.setErrors };
+      delete nextErrors[setId];
+      this.setErrors = nextErrors;
+    }
+    this.persistDrafts();
+  }
+
+  private applyConfirmedAddedSet(exerciseId: number, addedSet: SessionSet): void {
+    if (
+      this.coordinator.lifecycleState === 'closed' ||
+      this.coordinator.confirmedDeletedSetIds.has(addedSet.id)
+    ) {
+      return;
+    }
+    this.coordinator.confirmedAddedSets.set(addedSet.id, { exerciseId, set: addedSet });
+    const active = this.coordinator.activeController;
+    if (active && !active.isDisposed()) {
+      active.serverSets.set(addedSet.id, addedSet);
+    } else {
+      this.serverSets.set(addedSet.id, addedSet);
+    }
+    syncSessionCaches(this.queryClient, this.sessionId, (current) =>
+      applySetAddedToSession(current, exerciseId, addedSet),
+    );
+  }
+
+  private async reconcileAddRecord(rec: StructuralAddRecord): Promise<AddSetResult> {
+    try {
+      const addedSet = await addSessionSet(this.sessionId, rec.exerciseId, {
+        ...rec.payload,
+        operation_key: rec.operationKey,
+      });
+      rec.status = 'confirmed';
+      rec.confirmedSet = addedSet;
+      rec.errorMessage = null;
+      if (this.coordinator.latestFailedAddByExerciseId.get(rec.exerciseId) === rec.operationKey) {
+        this.coordinator.latestFailedAddByExerciseId.delete(rec.exerciseId);
+      }
+      this.coordinator.syncStructuralAddsToEnvelope();
+      const activeForPersist = this.coordinator.activeController;
+      if (activeForPersist && !activeForPersist.isDisposed()) {
+        activeForPersist.persistDrafts();
+      } else {
+        this.persistDrafts();
+      }
+      this.applyConfirmedAddedSet(rec.exerciseId, addedSet);
+      this.coordinator.activeController?.emit();
+      return { ok: true, set: addedSet };
+    } catch (err) {
+      const status = getHttpStatus(err);
+      const isAuthExpired = status === 401 || (err instanceof ApiError && err.isAuthExpired);
+      const message =
+        err instanceof Error && err.message ? err.message : 'Не удалось добавить подход.';
+      if (isAuthExpired) {
+        this.coordinator.authExpired = true;
+        rec.status = 'failed_ambiguous';
+        rec.errorMessage = 'Сессия Telegram истекла. Откройте приложение заново через бота.';
+        this.coordinator.latestFailedAddByExerciseId.set(rec.exerciseId, rec.operationKey);
+        this.coordinator.syncStructuralAddsToEnvelope();
+        const active = this.coordinator.activeController;
+        if (active && !active.isDisposed()) {
+          active.authExpired = true;
+          active.persistDrafts();
+          active.onSessionInvalidated?.();
+          active.emit();
+        } else {
+          this.persistDrafts();
+        }
+        return { ok: false, reason: 'auth_expired', errorMessage: rec.errorMessage };
+      }
+      if (status === 429) {
+        rec.status = 'failed_ambiguous';
+        rec.errorMessage = message;
+        this.coordinator.latestFailedAddByExerciseId.set(rec.exerciseId, rec.operationKey);
+        this.coordinator.syncStructuralAddsToEnvelope();
+        const active = this.coordinator.activeController;
+        if (active && !active.isDisposed()) {
+          active.applyRateLimitError(err, message);
+        } else {
+          this.applyRateLimitError(err, message);
+        }
+        return { ok: false, reason: 'rate_limited', errorMessage: message };
+      }
+      if (isRetryableNetworkOrServerError(err)) {
+        rec.status = 'failed_ambiguous';
+        rec.errorMessage = message;
+        this.coordinator.latestFailedAddByExerciseId.set(rec.exerciseId, rec.operationKey);
+        this.coordinator.syncStructuralAddsToEnvelope();
+        const active = this.coordinator.activeController;
+        if (active && !active.isDisposed()) {
+          active.persistDrafts();
+          active.emit();
+        } else {
+          this.persistDrafts();
+        }
+        return { ok: false, reason: 'error', errorMessage: message };
+      }
+      rec.status = 'failed_error';
+      rec.errorMessage = message;
+      this.coordinator.latestFailedAddByExerciseId.set(rec.exerciseId, rec.operationKey);
+      this.coordinator.syncStructuralAddsToEnvelope();
+      const active = this.coordinator.activeController;
+      if (active && !active.isDisposed()) {
+        active.persistDrafts();
+        active.emit();
+      } else {
+        this.persistDrafts();
+      }
+      return { ok: false, reason: 'error', errorMessage: message };
+    }
+  }
+
+  private async reconcileDeleteSetFromServer(setId: number): Promise<DeleteSetResult> {
+    try {
+      const serverSession = await getSessionDetail(this.sessionId);
+      if (serverSession.status !== 'in_progress') {
+        this.coordinator.sessionInvalidated = true;
+        const active = this.coordinator.activeController;
+        if (active && !active.isDisposed()) {
+          active.sessionInvalidated = true;
+          active.onSessionInvalidated?.();
+          active.emit();
+        }
+        return {
+          ok: false,
+          reason: 'session_invalidated',
+          errorMessage: 'Эта тренировка уже завершена или отменена.',
+        };
+      }
+      const stillExists = serverSession.exercises.some((ex) =>
+        ex.sets.some((row) => row.id === setId),
+      );
+      if (!stillExists) {
+        this.markSetConfirmedDeleted(setId);
+        this.coordinator.activeController?.emit();
+        return { ok: true, deleted: true };
+      }
+      // Set still exists on server: DELETE did not take effect. Keep local draft if any.
+      this.coordinator.structuralDeletes.set(setId, {
+        setId,
+        status: 'error',
+        errorMessage: 'Не удалось удалить подход. Попробуйте ещё раз.',
+        promise: null,
+      });
+      const active = this.coordinator.activeController;
+      if (active && !active.isDisposed()) {
+        const draft = active.drafts.get(setId);
+        if (draft && draft.status === 'pending' && draft.localRev > draft.ackedRev) {
+          active.enqueueReady(setId);
+        }
+        active.emit();
+      }
+      return {
+        ok: false,
+        reason: 'error',
+        errorMessage: 'Не удалось удалить подход. Попробуйте ещё раз.',
+      };
+    } catch (err) {
+      const status = getHttpStatus(err);
+      if (status === 401 || (err instanceof ApiError && err.isAuthExpired)) {
+        this.coordinator.authExpired = true;
+        const msg = 'Сессия Telegram истекла. Откройте приложение заново через бота.';
+        this.coordinator.structuralDeletes.set(setId, {
+          setId,
+          status: 'ambiguous_unresolved',
+          errorMessage: msg,
+          promise: null,
+        });
+        const active = this.coordinator.activeController;
+        if (active && !active.isDisposed()) {
+          active.authExpired = true;
+          active.onSessionInvalidated?.();
+          active.emit();
+        }
+        return { ok: false, reason: 'auth_expired', errorMessage: msg };
+      }
+      if (status === 429) {
+        const msg =
+          err instanceof Error && err.message ? err.message : 'Слишком много запросов (429).';
+        this.coordinator.structuralDeletes.set(setId, {
+          setId,
+          status: 'ambiguous_unresolved',
+          errorMessage: msg,
+          promise: null,
+        });
+        const active = this.coordinator.activeController;
+        if (active && !active.isDisposed()) {
+          active.applyRateLimitError(err, msg);
+        } else {
+          this.applyRateLimitError(err, msg);
+        }
+        return { ok: false, reason: 'rate_limited', errorMessage: msg };
+      }
+      if (status === 404) {
+        this.coordinator.sessionInvalidated = true;
+        const msg = 'Эта тренировка уже завершена или отменена.';
+        const active = this.coordinator.activeController;
+        if (active && !active.isDisposed()) {
+          active.sessionInvalidated = true;
+          active.onSessionInvalidated?.();
+          active.emit();
+        }
+        return { ok: false, reason: 'session_invalidated', errorMessage: msg };
+      }
+      const msg = 'Не удалось проверить удаление подхода. Проверьте соединение и повторите проверку.';
+      this.coordinator.structuralDeletes.set(setId, {
+        setId,
+        status: 'ambiguous_unresolved',
+        errorMessage: msg,
+        promise: null,
+      });
+      this.coordinator.activeController?.emit();
+      return { ok: false, reason: 'ambiguous_unresolved', errorMessage: msg };
+    }
+  }
+
+  private checkRateLimitOrPersistenceBlock(): FlushResult | null {
+    if (this.coordinator.retryMetadataHealth === 'retry_metadata_unrecoverable') {
+      return {
+        ok: false,
+        reason: 'retry_metadata_unrecoverable',
+        errorMessage:
+          this.coordinator.retryPersistenceError ??
+          'Повреждены метаданные ограничения частоты запросов (Retry-After).',
+      };
+    }
+    if (this.isRetryPersistenceBlocked()) {
+      return {
+        ok: false,
+        reason: 'persistence_corrupted',
+        errorMessage:
+          this.coordinator.retryPersistenceError ??
+          this.persistenceError ??
+          'Не удалось подтвердить сохранность ограничения Retry-After.',
+      };
+    }
+    if (this.isRateLimitOverflowBlocked()) {
+      return {
+        ok: false,
+        reason: 'rate_limited',
+        errorMessage:
+          this.coordinator.rateLimitOverflowError ??
+          'Сервер вернул слишком большой срок ожидания (Retry-After). Повторите позже.',
+      };
+    }
+    if (this.isRateLimitActive()) {
+      return {
+        ok: false,
+        reason: 'rate_limited',
+        errorMessage:
+          this.lastRetryableMessage ??
+          this.coordinator.rateLimitMessage ??
+          'Слишком много запросов. Повторите через несколько секунд.',
+      };
+    }
+    return null;
+  }
+
+  private async reconcilePendingStructuralWork(): Promise<FlushResult> {
+    for (const [, opKey] of Array.from(
+      this.coordinator.latestFailedAddByExerciseId.entries(),
+    )) {
+      const blocked = this.checkRateLimitOrPersistenceBlock();
+      if (blocked) return blocked;
+
+      const rec = this.coordinator.structuralAdds.get(opKey);
+      if (rec && rec.status === 'failed_ambiguous') {
+        const res = await this.reconcileAddRecord(rec);
+        if (!res.ok) {
+          return {
+            ok: false,
+            reason:
+              res.reason === 'auth_expired'
+                ? 'auth_expired'
+                : res.reason === 'rate_limited'
+                  ? 'rate_limited'
+                  : 'retryable_error',
+            errorMessage: res.errorMessage,
+          };
+        }
+      }
+    }
+
+    for (const [setId, delRec] of Array.from(this.coordinator.structuralDeletes.entries())) {
+      const blocked = this.checkRateLimitOrPersistenceBlock();
+      if (blocked) return blocked;
+
+      if (delRec.status === 'ambiguous_unresolved') {
+        const res = await this.reconcileDeleteSetFromServer(setId);
+        if (!res.ok) {
+          return {
+            ok: false,
+            reason:
+              res.reason === 'auth_expired'
+                ? 'auth_expired'
+                : res.reason === 'session_invalidated'
+                  ? 'session_invalidated'
+                  : res.reason === 'rate_limited'
+                    ? 'rate_limited'
+                    : 'retryable_error',
+            errorMessage: res.errorMessage,
+          };
+        }
+      }
+    }
+
+    return { ok: true };
+  }
+
+  addSet(exerciseId: number, options: AddSetOptions = {}): Promise<AddSetResult> {
+    if (this.disposed || !this.coordinator.isAuthorizedOwner(this, this.ownerToken)) {
+      return Promise.resolve({
+        ok: false,
+        reason: 'controller_disposed',
+        errorMessage: 'Контроллер сохранения был остановлен.',
+      });
+    }
+    if (this.coordinator.isMutationBlocked()) {
+      return Promise.resolve({
+        ok: false,
+        reason: 'session_closing',
+        errorMessage: 'Тренировка закрывается или уже завершена.',
+      });
+    }
+    if (this.authExpired || this.coordinator.authExpired) {
+      return Promise.resolve({
+        ok: false,
+        reason: 'auth_expired',
+        errorMessage: 'Сессия Telegram истекла. Откройте приложение заново через бота.',
+      });
+    }
+    if (this.sessionInvalidated || this.coordinator.sessionInvalidated) {
+      return Promise.resolve({
+        ok: false,
+        reason: 'session_invalidated',
+        errorMessage: 'Эта тренировка уже завершена или отменена.',
+      });
+    }
+    if (this.coordinator.retryMetadataHealth === 'retry_metadata_unrecoverable') {
+      return Promise.resolve({
+        ok: false,
+        reason: 'retry_metadata_unrecoverable',
+        errorMessage:
+          this.coordinator.retryPersistenceError ??
+          'Повреждены метаданные ограничения частоты запросов (Retry-After).',
+      });
+    }
+    if (this.coordinator.retryMetadataHydrated && this.isRetryPersistenceBlocked()) {
+      return Promise.resolve({
+        ok: false,
+        reason: 'persistence_corrupted',
+        errorMessage:
+          this.coordinator.retryPersistenceError ??
+          this.persistenceError ??
+          'Не удалось подтвердить сохранность ограничения Retry-After.',
+      });
+    }
+    if (this.isRateLimitOverflowBlocked() || this.isRateLimitActive()) {
+      return Promise.resolve({
+        ok: false,
+        reason: 'rate_limited',
+        errorMessage:
+          this.coordinator.rateLimitOverflowError ??
+          this.coordinator.rateLimitMessage ??
+          'Слишком много запросов. Повторите через несколько секунд.',
+      });
+    }
+
+    const payload: Omit<AddSessionSetInput, 'operation_key'> = options.payload ?? {
+      set_type: 'working',
+    };
+    const payloadKey = canonicalAddSetPayloadKey(payload);
+
+    let reusedAmbiguousKey: string | undefined;
+    if (options.operationKey) {
+      const existing = this.coordinator.structuralAdds.get(options.operationKey);
+      if (existing) {
+        if (existing.payloadKey !== payloadKey) {
+          return Promise.resolve({
+            ok: false,
+            reason: 'payload_mismatch',
+            errorMessage:
+              'Нельзя повторить операцию добавления подхода с тем же ключом и другими параметрами.',
+          });
+        }
+        if (existing.status === 'in_flight' && existing.promise) {
+          return existing.promise;
+        }
+        if (existing.status === 'confirmed' && existing.confirmedSet) {
+          return Promise.resolve({ ok: true, set: existing.confirmedSet });
+        }
+      }
+    } else {
+      const existingInFlightKey = this.coordinator.inFlightAddByExerciseId.get(exerciseId);
+      if (existingInFlightKey) {
+        const existingOp = this.coordinator.structuralAdds.get(existingInFlightKey);
+        if (existingOp && existingOp.status === 'in_flight' && existingOp.promise) {
+          return existingOp.promise;
+        }
+      }
+      const pendingFailedKey = this.coordinator.latestFailedAddByExerciseId.get(exerciseId);
+      if (pendingFailedKey) {
+        const failedOp = this.coordinator.structuralAdds.get(pendingFailedKey);
+        if (
+          failedOp &&
+          failedOp.status === 'failed_ambiguous' &&
+          failedOp.payloadKey === payloadKey
+        ) {
+          reusedAmbiguousKey = failedOp.operationKey;
+        }
+      }
+    }
+
+    let operationKey = options.operationKey ?? reusedAmbiguousKey ?? createOperationKey();
+    const record: StructuralAddRecord = {
+      operationKey,
+      exerciseId,
+      payload,
+      payloadKey,
+      status: 'in_flight',
+      errorMessage: null,
+      confirmedSet: null,
+      promise: null,
+    };
+
+    // Synchronous registration BEFORE any await so Finish/Abandon cannot race ahead (F-33-04).
+    this.coordinator.structuralAdds.set(operationKey, record);
+    this.coordinator.inFlightAddByExerciseId.set(exerciseId, operationKey);
+    this.coordinator.latestFailedAddByExerciseId.delete(exerciseId);
+
+    let work!: Promise<AddSetResult>;
+    work = (async (): Promise<AddSetResult> => {
+      try {
+        if (!this.coordinator.retryMetadataHydrated) {
+          await this.coordinator.ensureRetryMetadataHydrated();
+        }
+        if (this.disposed || !this.coordinator.isAuthorizedOwner(this, this.ownerToken)) {
+          this.coordinator.structuralAdds.delete(operationKey);
+          this.coordinator.syncStructuralAddsToEnvelope();
+          return {
+            ok: false,
+            reason: 'controller_disposed',
+            errorMessage: 'Контроллер сохранения был остановлен.',
+          };
+        }
+        if (this.coordinator.isMutationBlocked()) {
+          this.coordinator.structuralAdds.delete(operationKey);
+          this.coordinator.syncStructuralAddsToEnvelope();
+          return {
+            ok: false,
+            reason: 'session_closing',
+            errorMessage: 'Тренировка закрывается или уже завершена.',
+          };
+        }
+        if (this.authExpired || this.coordinator.authExpired) {
+          this.coordinator.structuralAdds.delete(operationKey);
+          this.coordinator.syncStructuralAddsToEnvelope();
+          return {
+            ok: false,
+            reason: 'auth_expired',
+            errorMessage: 'Сессия Telegram истекла. Откройте приложение заново через бота.',
+          };
+        }
+        if (this.sessionInvalidated || this.coordinator.sessionInvalidated) {
+          this.coordinator.structuralAdds.delete(operationKey);
+          this.coordinator.syncStructuralAddsToEnvelope();
+          return {
+            ok: false,
+            reason: 'session_invalidated',
+            errorMessage: 'Эта тренировка уже завершена или отменена.',
+          };
+        }
+
+        // If IDB hydration restored a failed_ambiguous operationKey for this exercise, reuse it.
+        if (!options.operationKey) {
+          const hydratedFailedKey = this.coordinator.latestFailedAddByExerciseId.get(exerciseId);
+          if (hydratedFailedKey && hydratedFailedKey !== operationKey) {
+            const hydratedOp = this.coordinator.structuralAdds.get(hydratedFailedKey);
+            if (
+              hydratedOp &&
+              hydratedOp.status === 'failed_ambiguous' &&
+              hydratedOp.payloadKey === payloadKey
+            ) {
+              this.coordinator.structuralAdds.delete(operationKey);
+              operationKey = hydratedOp.operationKey;
+              record.operationKey = operationKey;
+              this.coordinator.structuralAdds.set(operationKey, record);
+              this.coordinator.inFlightAddByExerciseId.set(exerciseId, operationKey);
+              this.coordinator.latestFailedAddByExerciseId.delete(exerciseId);
+            }
+          }
+        }
+
+        const rateOrPersistenceBlock = this.checkRateLimitOrPersistenceBlock();
+        if (rateOrPersistenceBlock) {
+          this.coordinator.structuralAdds.delete(operationKey);
+          this.coordinator.syncStructuralAddsToEnvelope();
+          return {
+            ok: false,
+            reason:
+              rateOrPersistenceBlock.reason === 'retry_metadata_unrecoverable'
+                ? 'retry_metadata_unrecoverable'
+                : rateOrPersistenceBlock.reason === 'persistence_corrupted'
+                  ? 'persistence_corrupted'
+                  : 'rate_limited',
+            errorMessage:
+              rateOrPersistenceBlock.errorMessage ??
+              'Синхронизация временно приостановлена.',
+          };
+        }
+
+        // Durable operation_key persistence BEFORE sending POST (F-33-03a).
+        this.coordinator.syncStructuralAddsToEnvelope();
+        const lsOk = this.persistDrafts();
+        if (!lsOk && this.coordinator.hasIdbDraftsBackend()) {
+          await this.coordinator.waitForDraftWrites();
+        }
+        const durablyPersisted =
+          lsOk ||
+          (this.coordinator.hasIdbDraftsBackend() && this.coordinator.lastIdbDraftOk);
+        if (!durablyPersisted) {
+          this.coordinator.structuralAdds.delete(operationKey);
+          this.coordinator.syncStructuralAddsToEnvelope();
+          const msg =
+            this.persistenceError ??
+            'Не удалось сохранить ключ операции локально. Повторите попытку.';
+          return {
+            ok: false,
+            reason: 'persistence_corrupted',
+            errorMessage: msg,
+          };
+        }
+
+        return await this.reconcileAddRecord(record);
+      } finally {
+        if (this.coordinator.inFlightAddByExerciseId.get(exerciseId) === operationKey) {
+          this.coordinator.inFlightAddByExerciseId.delete(exerciseId);
+        }
+        this.coordinator.inFlightStructuralPromises.delete(work);
+        record.promise = null;
+        this.coordinator.activeController?.emit();
+        maybeEvictCoordinator(this.sessionId);
+      }
+    })();
+
+    record.promise = work;
+    this.coordinator.inFlightStructuralPromises.add(work);
+    this.emit();
+    return work;
+  }
+
+  retryAddSet(exerciseId: number): Promise<AddSetResult> {
+    const failedKey = this.coordinator.latestFailedAddByExerciseId.get(exerciseId);
+    if (!failedKey) {
+      return this.addSet(exerciseId);
+    }
+    const rec = this.coordinator.structuralAdds.get(failedKey);
+    if (!rec) {
+      return this.addSet(exerciseId);
+    }
+    return this.addSet(exerciseId, {
+      operationKey: rec.operationKey,
+      payload: rec.payload,
+    });
+  }
+
+  dismissAddSetError(exerciseId: number): void {
+    if (this.disposed || !this.coordinator.isAuthorizedOwner(this, this.ownerToken)) return;
+    const failedKey = this.coordinator.latestFailedAddByExerciseId.get(exerciseId);
+    if (!failedKey) return;
+    const rec = this.coordinator.structuralAdds.get(failedKey);
+    if (rec && rec.status === 'in_flight') return;
+    this.coordinator.latestFailedAddByExerciseId.delete(exerciseId);
+    this.coordinator.structuralAdds.delete(failedKey);
+    this.coordinator.syncStructuralAddsToEnvelope();
+    this.persistDrafts();
+    this.emit();
+  }
+
+  deleteSet(setId: number): Promise<DeleteSetResult> {
+    if (this.disposed || !this.coordinator.isAuthorizedOwner(this, this.ownerToken)) {
+      return Promise.resolve({
+        ok: false,
+        reason: 'controller_disposed',
+        errorMessage: 'Контроллер сохранения был остановлен.',
+      });
+    }
+    if (this.coordinator.isMutationBlocked()) {
+      return Promise.resolve({
+        ok: false,
+        reason: 'session_closing',
+        errorMessage: 'Тренировка закрывается или уже завершена.',
+      });
+    }
+    if (this.authExpired || this.coordinator.authExpired) {
+      return Promise.resolve({
+        ok: false,
+        reason: 'auth_expired',
+        errorMessage: 'Сессия Telegram истекла. Откройте приложение заново через бота.',
+      });
+    }
+    if (this.sessionInvalidated || this.coordinator.sessionInvalidated) {
+      return Promise.resolve({
+        ok: false,
+        reason: 'session_invalidated',
+        errorMessage: 'Эта тренировка уже завершена или отменена.',
+      });
+    }
+    if (this.isRateLimitOverflowBlocked() || this.isRateLimitActive()) {
+      return Promise.resolve({
+        ok: false,
+        reason: 'rate_limited',
+        errorMessage:
+          this.coordinator.rateLimitOverflowError ??
+          this.coordinator.rateLimitMessage ??
+          'Слишком много запросов. Повторите через несколько секунд.',
+      });
+    }
+    if (this.coordinator.confirmedDeletedSetIds.has(setId)) {
+      return Promise.resolve({ ok: true, deleted: true });
+    }
+
+    const existingDel = this.coordinator.structuralDeletes.get(setId);
+    if (existingDel?.status === 'deleting') {
+      return Promise.resolve({
+        ok: false,
+        reason: 'already_deleting',
+        errorMessage: 'Подход уже удаляется.',
+      });
+    }
+    if (existingDel?.status === 'ambiguous_unresolved') {
+      return Promise.resolve({
+        ok: false,
+        reason: 'ambiguous_unresolved',
+        errorMessage:
+          existingDel.errorMessage ??
+          'Статус удаления не подтверждён. Нажмите «Проверить».',
+      });
+    }
+    if (this.inFlightBySetId.has(setId) || this.coordinator.isSetInFlight(setId)) {
+      return Promise.resolve({
+        ok: false,
+        reason: 'set_in_flight',
+        errorMessage: 'Дождитесь завершения сохранения подхода перед удалением.',
+      });
+    }
+    const draft = this.drafts.get(setId);
+    if (draft && (draft.status === 'conflict' || draft.status === 'validation_blocked')) {
+      return Promise.resolve({
+        ok: false,
+        reason: 'set_blocked',
+        errorMessage: 'Сначала разрешите конфликт или ошибку подхода перед удалением.',
+      });
+    }
+
+    // Pause pending debounce/ready PATCH while DELETE is in-flight, keeping draft until confirmed.
+    this.clearDebounceTimer(setId);
+    this.removeFromReadyQueue(setId);
+
+    const delRecord: StructuralDeleteRecord = {
+      setId,
+      status: 'deleting',
+      errorMessage: null,
+      promise: null,
+    };
+    this.coordinator.structuralDeletes.set(setId, delRecord);
+
+    let work!: Promise<DeleteSetResult>;
+    work = (async (): Promise<DeleteSetResult> => {
+      try {
+        if (!this.coordinator.retryMetadataHydrated) {
+          await this.coordinator.ensureRetryMetadataHydrated();
+        }
+        if (this.disposed || !this.coordinator.isAuthorizedOwner(this, this.ownerToken)) {
+          this.coordinator.structuralDeletes.delete(setId);
+          return {
+            ok: false,
+            reason: 'controller_disposed',
+            errorMessage: 'Контроллер сохранения был остановлен.',
+          };
+        }
+        if (this.coordinator.isMutationBlocked()) {
+          this.coordinator.structuralDeletes.delete(setId);
+          return {
+            ok: false,
+            reason: 'session_closing',
+            errorMessage: 'Тренировка закрывается или уже завершена.',
+          };
+        }
+        if (this.authExpired || this.coordinator.authExpired) {
+          this.coordinator.structuralDeletes.delete(setId);
+          return {
+            ok: false,
+            reason: 'auth_expired',
+            errorMessage: 'Сессия Telegram истекла. Откройте приложение заново через бота.',
+          };
+        }
+        if (this.sessionInvalidated || this.coordinator.sessionInvalidated) {
+          this.coordinator.structuralDeletes.delete(setId);
+          return {
+            ok: false,
+            reason: 'session_invalidated',
+            errorMessage: 'Эта тренировка уже завершена или отменена.',
+          };
+        }
+        const rateOrPersistenceBlock = this.checkRateLimitOrPersistenceBlock();
+        if (rateOrPersistenceBlock) {
+          this.coordinator.structuralDeletes.delete(setId);
+          return {
+            ok: false,
+            reason:
+              rateOrPersistenceBlock.reason === 'retry_metadata_unrecoverable'
+                ? 'retry_metadata_unrecoverable'
+                : rateOrPersistenceBlock.reason === 'persistence_corrupted'
+                  ? 'persistence_corrupted'
+                  : 'rate_limited',
+            errorMessage:
+              rateOrPersistenceBlock.errorMessage ??
+              'Синхронизация временно приостановлена.',
+          };
+        }
+
+        await deleteSessionSet(this.sessionId, setId);
+        this.markSetConfirmedDeleted(setId);
+        return { ok: true, deleted: true };
+      } catch (err) {
+        const status = getHttpStatus(err);
+        if (status === 401 || (err instanceof ApiError && err.isAuthExpired)) {
+          this.coordinator.authExpired = true;
+          const msg = 'Сессия Telegram истекла. Откройте приложение заново через бота.';
+          this.coordinator.structuralDeletes.set(setId, {
+            setId,
+            status: 'error',
+            errorMessage: msg,
+            promise: null,
+          });
+          const active = this.coordinator.activeController;
+          if (active && !active.isDisposed()) {
+            active.authExpired = true;
+            active.onSessionInvalidated?.();
+          }
+          return { ok: false, reason: 'auth_expired', errorMessage: msg };
+        }
+        if (status === 429) {
+          const msg =
+            err instanceof Error && err.message ? err.message : 'Слишком много запросов (429).';
+          this.coordinator.structuralDeletes.set(setId, {
+            setId,
+            status: 'ambiguous_unresolved',
+            errorMessage: msg,
+            promise: null,
+          });
+          const active = this.coordinator.activeController;
+          if (active && !active.isDisposed()) {
+            active.applyRateLimitError(err, msg);
+          }
+          return { ok: false, reason: 'rate_limited', errorMessage: msg };
+        }
+        if (status === 404 || isRetryableNetworkOrServerError(err)) {
+          // Never blindly retry DELETE: reconcile with authoritative server state.
+          return await this.reconcileDeleteSetFromServer(setId);
+        }
+        const msg =
+          err instanceof Error && err.message ? err.message : 'Не удалось удалить подход.';
+        this.coordinator.structuralDeletes.set(setId, {
+          setId,
+          status: 'error',
+          errorMessage: msg,
+          promise: null,
+        });
+        return { ok: false, reason: 'error', errorMessage: msg };
+      } finally {
+        this.coordinator.inFlightStructuralPromises.delete(work);
+        const current = this.coordinator.structuralDeletes.get(setId);
+        if (current) {
+          current.promise = null;
+        }
+        this.coordinator.activeController?.emit();
+        maybeEvictCoordinator(this.sessionId);
+      }
+    })();
+
+    delRecord.promise = work;
+    this.coordinator.inFlightStructuralPromises.add(work);
+    this.emit();
+    return work;
+  }
+
+  reconcileDeleteSet(setId: number): Promise<DeleteSetResult> {
+    if (this.disposed || !this.coordinator.isAuthorizedOwner(this, this.ownerToken)) {
+      return Promise.resolve({
+        ok: false,
+        reason: 'controller_disposed',
+        errorMessage: 'Контроллер сохранения был остановлен.',
+      });
+    }
+    if (this.coordinator.isMutationBlocked()) {
+      return Promise.resolve({
+        ok: false,
+        reason: 'session_closing',
+        errorMessage: 'Тренировка закрывается или уже завершена.',
+      });
+    }
+    if (this.authExpired || this.coordinator.authExpired) {
+      return Promise.resolve({
+        ok: false,
+        reason: 'auth_expired',
+        errorMessage: 'Сессия Telegram истекла. Откройте приложение заново через бота.',
+      });
+    }
+    if (this.sessionInvalidated || this.coordinator.sessionInvalidated) {
+      return Promise.resolve({
+        ok: false,
+        reason: 'session_invalidated',
+        errorMessage: 'Эта тренировка уже завершена или отменена.',
+      });
+    }
+    if (this.isRateLimitOverflowBlocked() || this.isRateLimitActive()) {
+      return Promise.resolve({
+        ok: false,
+        reason: 'rate_limited',
+        errorMessage:
+          this.coordinator.rateLimitOverflowError ??
+          this.coordinator.rateLimitMessage ??
+          'Слишком много запросов. Повторите через несколько секунд.',
+      });
+    }
+    const existing = this.coordinator.structuralDeletes.get(setId);
+    if (existing?.status === 'deleting' && existing.promise) {
+      return existing.promise;
+    }
+    let work!: Promise<DeleteSetResult>;
+    work = (async (): Promise<DeleteSetResult> => {
+      try {
+        if (!this.coordinator.retryMetadataHydrated) {
+          await this.coordinator.ensureRetryMetadataHydrated();
+        }
+        if (this.disposed || !this.coordinator.isAuthorizedOwner(this, this.ownerToken)) {
+          return {
+            ok: false,
+            reason: 'controller_disposed',
+            errorMessage: 'Контроллер сохранения был остановлен.',
+          };
+        }
+        if (this.coordinator.isMutationBlocked()) {
+          return {
+            ok: false,
+            reason: 'session_closing',
+            errorMessage: 'Тренировка закрывается или уже завершена.',
+          };
+        }
+        if (this.authExpired || this.coordinator.authExpired) {
+          return {
+            ok: false,
+            reason: 'auth_expired',
+            errorMessage: 'Сессия Telegram истекла. Откройте приложение заново через бота.',
+          };
+        }
+        if (this.sessionInvalidated || this.coordinator.sessionInvalidated) {
+          return {
+            ok: false,
+            reason: 'session_invalidated',
+            errorMessage: 'Эта тренировка уже завершена или отменена.',
+          };
+        }
+        const rateOrPersistenceBlock = this.checkRateLimitOrPersistenceBlock();
+        if (rateOrPersistenceBlock) {
+          return {
+            ok: false,
+            reason:
+              rateOrPersistenceBlock.reason === 'retry_metadata_unrecoverable'
+                ? 'retry_metadata_unrecoverable'
+                : rateOrPersistenceBlock.reason === 'persistence_corrupted'
+                  ? 'persistence_corrupted'
+                  : 'rate_limited',
+            errorMessage:
+              rateOrPersistenceBlock.errorMessage ??
+              'Синхронизация временно приостановлена.',
+          };
+        }
+        return await this.reconcileDeleteSetFromServer(setId);
+      } finally {
+        this.coordinator.inFlightStructuralPromises.delete(work);
+        this.coordinator.activeController?.emit();
+        maybeEvictCoordinator(this.sessionId);
+      }
+    })();
+    this.coordinator.inFlightStructuralPromises.add(work);
+    this.emit();
+    return work;
+  }
+
+  dismissDeleteSetError(setId: number): void {
+    if (this.disposed || !this.coordinator.isAuthorizedOwner(this, this.ownerToken)) return;
+    const existing = this.coordinator.structuralDeletes.get(setId);
+    if (!existing || existing.status !== 'error') return;
+    this.coordinator.structuralDeletes.delete(setId);
+    this.emit();
+  }
+
   hasBlockingWorkForFinish(): boolean {
     if (
       !this.coordinator.retryMetadataHydrated ||
@@ -2846,6 +4130,7 @@ export class GymSessionController {
       this.coordinator.authExpired ||
       this.coordinator.sessionInvalidated ||
       this.coordinator.inFlightBySetId.size > 0 ||
+      this.coordinator.hasPendingStructuralWork() ||
       this.drafts.size > 0 ||
       this.coordinator.rateLimitOverflowError !== null ||
       (this.coordinator.rateLimitUntilMs !== null &&
@@ -2961,6 +4246,41 @@ export class GymSessionController {
     this.lastRetryableMessage = null;
     this.clearSessionRetryTimer();
 
+    if (this.coordinator.inFlightStructuralPromises.size > 0) {
+      await this.coordinator.waitForAllInFlight();
+      if (this.disposed) {
+        return {
+          ok: false,
+          reason: 'controller_disposed',
+          errorMessage: 'Контроллер сохранения был остановлен во время отправки.',
+        };
+      }
+      if (this.authExpired || this.coordinator.authExpired) {
+        return {
+          ok: false,
+          reason: 'auth_expired',
+          errorMessage: 'Сессия Telegram истекла. Откройте приложение заново через бота.',
+        };
+      }
+      if (this.sessionInvalidated || this.coordinator.sessionInvalidated) {
+        return {
+          ok: false,
+          reason: 'session_invalidated',
+          errorMessage: 'Эта тренировка уже завершена или отменена.',
+        };
+      }
+      const postWaitBlock = this.checkRateLimitOrPersistenceBlock();
+      if (postWaitBlock) {
+        return postWaitBlock;
+      }
+    }
+    if (this.coordinator.hasPendingStructuralWork()) {
+      const structuralResult = await this.reconcilePendingStructuralWork();
+      if (!structuralResult.ok) {
+        return structuralResult;
+      }
+    }
+
     const maxPasses = 20;
     for (let pass = 0; pass < maxPasses; pass += 1) {
       if (this.disposed) {
@@ -2986,7 +4306,11 @@ export class GymSessionController {
 
       this.pump();
 
-      if (this.inFlightBySetId.size === 0 && this.coordinator.inFlightBySetId.size === 0) {
+      if (
+        this.inFlightBySetId.size === 0 &&
+        this.coordinator.inFlightBySetId.size === 0 &&
+        this.coordinator.inFlightStructuralPromises.size === 0
+      ) {
         break;
       }
 
@@ -3296,12 +4620,19 @@ export function confirmSessionClosed(
 
 export function hasPendingInFlightBeforeAbandon(sessionId: number): boolean {
   const coordinator = sessionCoordinators.get(sessionId);
-  return Boolean(coordinator && coordinator.inFlightBySetId.size > 0);
+  return Boolean(
+    coordinator &&
+      (coordinator.inFlightBySetId.size > 0 ||
+        coordinator.inFlightStructuralPromises.size > 0),
+  );
 }
 
 export async function waitForSessionInFlightBeforeAbandon(sessionId: number): Promise<void> {
   const coordinator = sessionCoordinators.get(sessionId);
-  if (coordinator && coordinator.inFlightBySetId.size > 0) {
+  if (
+    coordinator &&
+    (coordinator.inFlightBySetId.size > 0 || coordinator.inFlightStructuralPromises.size > 0)
+  ) {
     await coordinator.waitForAllInFlight();
   }
 }
@@ -3321,9 +4652,12 @@ export function hasPendingWorkBeforeFinish(
       !coordinator.idbDraftsHydrated ||
       (coordinator.idbDraftsResult !== null &&
         (coordinator.idbDraftsResult.drafts.length > 0 ||
-          coordinator.idbDraftsResult.corrupted)) ||
+          coordinator.idbDraftsResult.corrupted ||
+          (coordinator.idbDraftsResult.extraFields !== undefined &&
+            parsePersistedStructuralAdds(coordinator.idbDraftsResult.extraFields).length > 0))) ||
       coordinator.retryPersistenceFailed ||
       coordinator.inFlightBySetId.size > 0 ||
+      coordinator.hasPendingStructuralWork() ||
       coordinator.rateLimitOverflowError !== null ||
       (coordinator.rateLimitUntilMs !== null && coordinator.rateLimitUntilMs > Date.now()))
   ) {
@@ -3332,6 +4666,7 @@ export function hasPendingWorkBeforeFinish(
   const loaded = loadPersistedQueueDetailed(sessionId, storage);
   return (
     loaded.drafts.length > 0 ||
+    parsePersistedStructuralAdds(loaded.extraFields).length > 0 ||
     loaded.corrupted ||
     loaded.retryKind === 'unavailable' ||
     loaded.retryKind === 'transient_read_error' ||
@@ -3536,7 +4871,12 @@ export async function flushSessionBeforeFinish(
         'Слишком много запросов. Повторите через несколько секунд.',
     };
   }
-  if (reconciled.drafts.length === 0) {
+  if (
+    reconciled.drafts.length === 0 &&
+    !coordinator?.hasPendingStructuralWork() &&
+    parsePersistedStructuralAdds(loaded.extraFields).length === 0 &&
+    parsePersistedStructuralAdds(coordinator?.idbDraftsResult?.extraFields ?? {}).length === 0
+  ) {
     return { ok: true };
   }
 
