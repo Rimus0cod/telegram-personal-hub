@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ApiError, formatFastApiDetail, parseRetryAfterMs, request } from './client';
+import {
+  ApiError,
+  formatFastApiDetail,
+  parseRetryAfterDetail,
+  parseRetryAfterMs,
+  request,
+} from './client';
 
 function setTelegramInitData(initData: string | undefined) {
   if (initData === undefined) {
@@ -33,6 +39,20 @@ describe('parseRetryAfterMs', () => {
     expect(parseRetryAfterMs(null)).toBeNull();
     expect(parseRetryAfterMs('')).toBeNull();
     expect(parseRetryAfterMs('not-a-date')).toBeNull();
+    expect(parseRetryAfterMs('-5')).toBeNull();
+    expect(parseRetryAfterMs('Infinity')).toBeNull();
+    expect(parseRetryAfterMs('NaN')).toBeNull();
+  });
+
+  it('supports long delays (>300s) and detects overflow without truncating', () => {
+    const now = Date.UTC(2026, 11, 10, 12, 0, 0);
+    expect(parseRetryAfterMs('600', now)).toBe(600_000);
+    const futureTenMin = new Date(now + 600_000).toUTCString();
+    expect(parseRetryAfterMs(futureTenMin, now)).toBe(600_000);
+
+    expect(parseRetryAfterDetail('999999999999999999', now).status).toBe('overflow');
+    expect(parseRetryAfterDetail('1e500', now).status).toBe('invalid');
+    expect(parseRetryAfterDetail('-10', now).status).toBe('invalid');
   });
 });
 

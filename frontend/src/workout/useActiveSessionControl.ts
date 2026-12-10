@@ -3,7 +3,17 @@ import { useQueryClient } from '@tanstack/react-query';
 import { ApiError } from '../api/client';
 import { friendlyError } from '../i18n';
 import { useI18n } from '../i18n-provider';
-import { abandonSession, finishSession } from './api';
+import { abandonSession, finishSession, getActiveSession } from './api';
+import {
+  abortSessionClose,
+  beginSessionClose,
+  confirmSessionClosed,
+  flushSessionBeforeFinish,
+  hasPendingInFlightBeforeAbandon,
+  hasPendingWorkBeforeFinish,
+  markSessionCloseSubmitting,
+  waitForSessionInFlightBeforeAbandon,
+} from './gym/gymSessionStore';
 import { invalidateWorkoutSessionClosed, workoutKeys } from './queryKeys';
 import type { SessionDetail } from './types';
 
@@ -83,6 +93,7 @@ export function useActiveSessionControl({
     async (action: SessionCloseAction, sessionId: number): Promise<SessionDetail | null> => {
       if (inFlightSessionsRef.current.has(sessionId)) return null;
       if (activeSessionIdRef.current !== sessionId) return null;
+      if (!beginSessionClose(sessionId, action)) return null;
 
       inFlightSessionsRef.current.add(sessionId);
       lastRequestRef.current = { action, sessionId };
@@ -90,11 +101,123 @@ export function useActiveSessionControl({
       setRawError((prev) => (prev && prev.sessionId === sessionId ? null : prev));
 
       try {
+        if (action === 'finish') {
+          if (hasPendingWorkBeforeFinish(sessionId)) {
+            const flush = await flushSessionBeforeFinish(sessionId, queryClient);
+            if (!flush.ok) {
+              if (flush.reason === 'session_invalidated') {
+                const beforeReconcile = queryClient.getQueryData<SessionDetail | null>(
+                  workoutKeys.sessions.active(),
+                );
+                try {
+                  const reconciled = await queryClient.fetchQuery({
+                    queryKey: workoutKeys.sessions.active(),
+                    queryFn: ({ signal }) => getActiveSession(signal),
+                    staleTime: 0,
+                  });
+                  if (
+                    reconciled !== null &&
+                    reconciled !== undefined &&
+                    reconciled.id === sessionId
+                  ) {
+                    abortSessionClose(sessionId, {
+                      confirmedStillActive: true,
+                      clearInvalidated: true,
+                    });
+                    if (activeSessionIdRef.current === sessionId) {
+                      setRawError({
+                        action,
+                        sessionId,
+                        message: t('Не удалось завершить тренировку: {error}', {
+                          error:
+                            flush.errorMessage ??
+                            t('Не удалось сохранить изменения подходов перед завершением.'),
+                        }),
+                        isConflict: false,
+                        isAuthExpired: false,
+                      });
+                    }
+                    return null;
+                  }
+                  const sameSessionBefore =
+                    beforeReconcile === null ||
+                    beforeReconcile === undefined ||
+                    beforeReconcile.id === sessionId;
+                  if (reconciled === null && sameSessionBefore) {
+                    confirmSessionClosed(sessionId);
+                    await invalidateClosedLists(sessionId);
+                    emitClosed({
+                      action,
+                      sessionId,
+                      session: null,
+                      reconciled: true,
+                    });
+                    return null;
+                  }
+                  // Different active session: preserve old drafts, keep old session fail-closed,
+                  // and surface conflict without touching the new active session.
+                  abortSessionClose(sessionId, { confirmedStillActive: false });
+                  if (activeSessionIdRef.current === sessionId) {
+                    setRawError({
+                      action,
+                      sessionId,
+                      message: t('Эта тренировка уже завершена или отменена.'),
+                      isConflict: true,
+                      isAuthExpired: false,
+                    });
+                  }
+                  return null;
+                } catch {
+                  abortSessionClose(sessionId, { confirmedStillActive: false });
+                  if (activeSessionIdRef.current === sessionId) {
+                    setRawError({
+                      action,
+                      sessionId,
+                      message: t('Не удалось завершить тренировку: {error}', {
+                        error:
+                          flush.errorMessage ??
+                          t('Не удалось сохранить изменения подходов перед завершением.'),
+                      }),
+                      isConflict: true,
+                      isAuthExpired: false,
+                    });
+                  }
+                  return null;
+                }
+              }
+
+              abortSessionClose(sessionId, { confirmedStillActive: true });
+              if (activeSessionIdRef.current === sessionId) {
+                const isAuthExpired = flush.reason === 'auth_expired';
+                const message = isAuthExpired
+                  ? t('Сессия Telegram истекла. Откройте приложение заново через бота.')
+                  : t('Не удалось завершить тренировку: {error}', {
+                      error:
+                        flush.errorMessage ??
+                        t('Не удалось сохранить изменения подходов перед завершением.'),
+                    });
+                setRawError({
+                  action,
+                  sessionId,
+                  message,
+                  isConflict: false,
+                  isAuthExpired,
+                });
+              }
+              return null;
+            }
+          }
+          markSessionCloseSubmitting(sessionId);
+        } else if (hasPendingInFlightBeforeAbandon(sessionId)) {
+          await waitForSessionInFlightBeforeAbandon(sessionId);
+        }
+
         const updated =
           action === 'finish'
             ? await finishSession(sessionId)
             : await abandonSession(sessionId);
 
+        confirmSessionClosed(sessionId);
         queryClient.setQueryData(workoutKeys.sessions.detail(updated.id), updated);
 
         const currentActive = queryClient.getQueryData<SessionDetail | null>(
@@ -181,6 +304,7 @@ export function useActiveSessionControl({
             !activeState.error &&
             reconciled === null
           ) {
+            confirmSessionClosed(sessionId);
             await invalidateClosedLists(sessionId);
             emitClosed({
               action,
@@ -188,7 +312,19 @@ export function useActiveSessionControl({
               session: null,
               reconciled: true,
             });
+          } else if (
+            activeState?.status === 'success' &&
+            !activeState.error &&
+            reconciled !== null &&
+            reconciled !== undefined &&
+            reconciled.id === sessionId
+          ) {
+            abortSessionClose(sessionId, { confirmedStillActive: true });
+          } else {
+            abortSessionClose(sessionId, { confirmedStillActive: false });
           }
+        } else {
+          abortSessionClose(sessionId, { confirmedStillActive: true });
         }
 
         return null;

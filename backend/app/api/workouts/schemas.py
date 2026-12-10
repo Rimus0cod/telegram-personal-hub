@@ -242,3 +242,31 @@ class SessionOverviewSummaryOut(BaseModel):
     unknown_planned_sets: int
     unknown_actual_sets: int
     latest_completed: LatestCompletedSessionOut | None
+
+
+class PreviousSetOut(BaseModel):
+    set_number: int
+    set_type: str
+    actual_weight: float | None
+    actual_reps: int | None
+    actual_rir: int | None
+    actual_rpe: float | None
+    completed: bool
+    completed_at: datetime | None
+
+
+class PreviousExerciseResultOut(BaseModel):
+    exercise_id: int | None
+    previous_session_id: int | None = None
+    previous_session_name: str | None = None
+    previous_session_date: datetime | None = None
+    sets: list[PreviousSetOut] = Field(default_factory=list)
+
+
+class SessionExercisePreviousResultOut(PreviousExerciseResultOut):
+    session_exercise_id: int
+
+
+class SessionPreviousResultsOut(BaseModel):
+    session_id: int
+    items: list[SessionExercisePreviousResultOut] = Field(default_factory=list)

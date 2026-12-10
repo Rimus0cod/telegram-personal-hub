@@ -44,6 +44,7 @@ from .schemas import (
     SessionListOut,
     SessionOut,
     SessionOverviewSummaryOut,
+    SessionPreviousResultsOut,
     SessionSetOut,
     SessionSummaryOut,
 )
@@ -514,6 +515,113 @@ def _commit_created_session(
     return None
 
 
+def _resolve_rest_seconds(
+    set_rest: int | None, exercise_rest: int | None
+) -> int | None:
+    return set_rest if set_rest is not None else exercise_rest
+
+
+def empty_previous_result(exercise_id: int | None) -> dict:
+    return {
+        "exercise_id": exercise_id,
+        "previous_session_id": None,
+        "previous_session_name": None,
+        "previous_session_date": None,
+        "sets": [],
+    }
+
+
+def get_previous_results_for_exercises(
+    db: Session,
+    user: User,
+    exercise_ids: list[int],
+    *,
+    exclude_session_id: int | None = None,
+) -> dict[int, dict]:
+    """Fetch the latest completed session's sets for each exercise_id in O(1) SQL queries."""
+    unique_ids = sorted({int(ex_id) for ex_id in exercise_ids if ex_id is not None})
+    if not unique_ids:
+        return {}
+
+    ranked = (
+        db.query(
+            WorkoutSessionExercise.id.label("session_exercise_id"),
+            WorkoutSessionExercise.source_exercise_id.label("exercise_id"),
+            WorkoutSession.id.label("previous_session_id"),
+            WorkoutSession.name.label("previous_session_name"),
+            WorkoutSession.started_at.label("previous_session_date"),
+            func.row_number()
+            .over(
+                partition_by=WorkoutSessionExercise.source_exercise_id,
+                order_by=(
+                    WorkoutSession.started_at.desc(),
+                    WorkoutSession.id.desc(),
+                    WorkoutSessionExercise.sort_order.desc(),
+                    WorkoutSessionExercise.id.desc(),
+                ),
+            )
+            .label("rn"),
+        )
+        .join(
+            WorkoutSession,
+            WorkoutSessionExercise.session_id == WorkoutSession.id,
+        )
+        .filter(
+            WorkoutSession.user_id == user.id,
+            WorkoutSession.status == "completed",
+            WorkoutSessionExercise.source_exercise_id.in_(unique_ids),
+        )
+    )
+    if exclude_session_id is not None:
+        ranked = ranked.filter(WorkoutSession.id != exclude_session_id)
+
+    ranked_subq = ranked.subquery()
+    latest_rows = (
+        db.query(ranked_subq)
+        .filter(ranked_subq.c.rn == 1)
+        .all()
+    )
+    if not latest_rows:
+        return {}
+
+    matched_exercise_ids = [row.session_exercise_id for row in latest_rows]
+    set_rows = (
+        db.query(WorkoutSessionSet)
+        .filter(WorkoutSessionSet.session_exercise_id.in_(matched_exercise_ids))
+        .order_by(
+            WorkoutSessionSet.session_exercise_id.asc(),
+            WorkoutSessionSet.set_number.asc(),
+            WorkoutSessionSet.id.asc(),
+        )
+        .all()
+    )
+    sets_by_exercise: dict[int, list[dict]] = {}
+    for s in set_rows:
+        sets_by_exercise.setdefault(s.session_exercise_id, []).append(
+            {
+                "set_number": s.set_number,
+                "set_type": s.set_type,
+                "actual_weight": s.actual_weight,
+                "actual_reps": s.actual_reps,
+                "actual_rir": s.actual_rir,
+                "actual_rpe": s.actual_rpe,
+                "completed": s.completed,
+                "completed_at": _utc(s.completed_at) if s.completed_at else None,
+            }
+        )
+
+    results: dict[int, dict] = {}
+    for row in latest_rows:
+        results[row.exercise_id] = {
+            "exercise_id": row.exercise_id,
+            "previous_session_id": row.previous_session_id,
+            "previous_session_name": row.previous_session_name,
+            "previous_session_date": _utc(row.previous_session_date),
+            "sets": sets_by_exercise.get(row.session_exercise_id, []),
+        }
+    return results
+
+
 def _copy_schedule_entry(
     db: Session, session: WorkoutSession, entry: ProgramScheduleEntry
 ) -> None:
@@ -539,7 +647,9 @@ def _copy_schedule_entry(
                     target_weight=item.target_weight,
                     target_rir=item.target_rir,
                     target_rpe=item.target_rpe,
-                    rest_seconds=item.rest_seconds,
+                    rest_seconds=_resolve_rest_seconds(
+                        item.rest_seconds, source.rest_seconds
+                    ),
                 )
             )
     db.flush()
@@ -575,7 +685,9 @@ def _copy_template(
                     target_weight=item.target_weight,
                     target_rir=item.target_rir,
                     target_rpe=item.target_rpe,
-                    rest_seconds=item.rest_seconds,
+                    rest_seconds=_resolve_rest_seconds(
+                        item.rest_seconds, source.rest_seconds
+                    ),
                 )
             )
     db.flush()
@@ -1006,6 +1118,52 @@ def get_session_detail(
     user: User = Depends(current_user),
 ):
     return session_out(get_session(db, user, session_id, detail=True))
+
+
+@router.get(
+    "/sessions/{session_id}/previous-results",
+    response_model=SessionPreviousResultsOut,
+)
+def get_session_previous_results(
+    session_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+):
+    session = get_session(db, user, session_id, detail=False)
+    session_exercises = (
+        db.query(
+            WorkoutSessionExercise.id,
+            WorkoutSessionExercise.source_exercise_id,
+        )
+        .filter(WorkoutSessionExercise.session_id == session.id)
+        .order_by(
+            WorkoutSessionExercise.sort_order.asc(),
+            WorkoutSessionExercise.id.asc(),
+        )
+        .all()
+    )
+    source_ids = [
+        row.source_exercise_id
+        for row in session_exercises
+        if row.source_exercise_id is not None
+    ]
+    previous_by_exercise = get_previous_results_for_exercises(
+        db,
+        user,
+        source_ids,
+        exclude_session_id=session.id,
+    )
+    items = []
+    for row in session_exercises:
+        base = (
+            previous_by_exercise.get(row.source_exercise_id)
+            if row.source_exercise_id is not None
+            else None
+        )
+        if base is None:
+            base = empty_previous_result(row.source_exercise_id)
+        items.append({"session_exercise_id": row.id, **base})
+    return {"session_id": session.id, "items": items}
 
 
 @router.patch("/sessions/{session_id}", response_model=SessionOut)

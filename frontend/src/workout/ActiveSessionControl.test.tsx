@@ -6,6 +6,7 @@ import { I18nProvider } from '../i18n-provider';
 import ActiveSessionScreen from './ActiveSessionScreen';
 import WorkoutHome from './WorkoutHome';
 import { invalidateWorkoutSession, workoutKeys } from './queryKeys';
+import { resetGymSessionControllersForTests } from './gym/gymSessionStore';
 import type { SessionDetail } from './types';
 
 function jsonResponse(payload: unknown, status = 200) {
@@ -152,6 +153,7 @@ describe('Active Session Control (W103B-001)', () => {
 
   afterEach(() => {
     cleanup();
+    resetGymSessionControllersForTests();
     globalThis.fetch = originalFetch;
     if (originalTelegram === undefined) {
       delete (window as unknown as { Telegram?: unknown }).Telegram;

@@ -11,6 +11,7 @@ import type {
   ExerciseListFilters,
   MuscleGroup,
   PatchSessionSetActualInput,
+  PreviousExerciseResult,
   ProgramDetail,
   ProgramList,
   ProgramListFilters,
@@ -21,10 +22,13 @@ import type {
   SessionHistoryFilters,
   SessionList,
   SessionOverviewSummary,
+  SessionPreviousResults,
   SessionSet,
   TemplateDetail,
   TemplateList,
   TemplateListFilters,
+  UpdateSessionExerciseInput,
+  UpdateSessionInput,
 } from './types';
 
 function assertRequiredKey(value: string, fieldName: string): string {
@@ -86,6 +90,26 @@ export function getSessionsSummary(signal?: AbortSignal): Promise<SessionOvervie
 
 export function getSessionDetail(sessionId: number, signal?: AbortSignal): Promise<SessionDetail> {
   return request<SessionDetail>(`/workouts/sessions/${sessionId}`, { signal });
+}
+
+export function getSessionPreviousResults(
+  sessionId: number,
+  signal?: AbortSignal,
+): Promise<SessionPreviousResults> {
+  return request<SessionPreviousResults>(`/workouts/sessions/${sessionId}/previous-results`, {
+    signal,
+  });
+}
+
+export function updateSession(
+  sessionId: number,
+  input: UpdateSessionInput,
+): Promise<SessionDetail> {
+  const body = pickDefined(input, ['name', 'notes']);
+  return request<SessionDetail>(`/workouts/sessions/${sessionId}`, {
+    method: 'PATCH',
+    body: JSON.stringify(body),
+  });
 }
 
 export function getSessionHistory(
@@ -162,6 +186,24 @@ export function addSessionExercise(
   return request<SessionExercise>(`/workouts/sessions/${sessionId}/exercises`, {
     method: 'POST',
     body: JSON.stringify(body),
+  });
+}
+
+export function updateSessionExercise(
+  sessionId: number,
+  exerciseId: number,
+  input: UpdateSessionExerciseInput,
+): Promise<SessionExercise> {
+  const body = pickDefined(input, ['name', 'sort_order', 'notes']);
+  return request<SessionExercise>(`/workouts/sessions/${sessionId}/exercises/${exerciseId}`, {
+    method: 'PATCH',
+    body: JSON.stringify(body),
+  });
+}
+
+export function deleteSessionExercise(sessionId: number, exerciseId: number): Promise<null> {
+  return request<null>(`/workouts/sessions/${sessionId}/exercises/${exerciseId}`, {
+    method: 'DELETE',
   });
 }
 
@@ -339,6 +381,15 @@ export function getExerciseDetail(
   signal?: AbortSignal,
 ): Promise<Exercise> {
   return request<Exercise>(`/workouts/exercises/${exerciseId}`, { signal });
+}
+
+export function getExercisePreviousResults(
+  exerciseId: number,
+  signal?: AbortSignal,
+): Promise<PreviousExerciseResult> {
+  return request<PreviousExerciseResult>(`/workouts/exercises/${exerciseId}/previous`, {
+    signal,
+  });
 }
 
 export function listMuscleGroups(signal?: AbortSignal): Promise<MuscleGroup[]> {

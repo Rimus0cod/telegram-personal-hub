@@ -3,11 +3,19 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import threading
+from types import SimpleNamespace
 import uuid
 
 import pytest
+from sqlalchemy import event
 
-from app.api.workouts.sessions import SessionInput, create_free_session
+from app.api.workouts.sessions import (
+    SessionInput,
+    _copy_schedule_entry,
+    _copy_template,
+    _resolve_rest_seconds,
+    create_free_session,
+)
 from app.models.models import (
     User,
     WorkoutSession,
@@ -970,4 +978,596 @@ def test_sessions_summary_aggregates_more_than_50_sessions(api):
     assert summary["latest_completed"]["id"] == latest_id
     assert summary["latest_completed"]["name"] == "Completed #55"
     assert summary["latest_completed"]["duration_seconds"] == 2700
+
+
+def _create_personal_exercise(api, name):
+    response = api.client.post(f"{PREFIX}/exercises", json={"name": name})
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def _count_queries(engine, fn):
+    statements = []
+
+    def _before_cursor_execute(_conn, _cursor, statement, _params, _ctx, _many):
+        if statement.strip().upper().startswith(("BEGIN", "COMMIT", "ROLLBACK", "PRAGMA")):
+            return
+        statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", _before_cursor_execute)
+    try:
+        result = fn()
+    finally:
+        event.remove(engine, "before_cursor_execute", _before_cursor_execute)
+    return result, statements
+
+
+def test_previous_results_batch_and_single_contract_isolation_and_null_vs_zero(api):
+    bench = _system_exercise(api, "Bench Press")
+    squat = _create_personal_exercise(api, _name("Barbell Squat"))
+    curl = _create_personal_exercise(api, _name("Curl"))
+    unused_ex = _create_personal_exercise(api, _name("Never Done"))
+
+    # User 2 creates a personal exercise and completes a newer session for Bench Press
+    api.holder["user"] = api.user2
+    try:
+        user2_ex = _create_personal_exercise(api, _name("User2 Secret"))
+        u2_session = _free_session(api, name="User2 Completed")
+        u2_bench = _add_exercise(api, u2_session["id"], exercise_id=bench["id"])
+        u2_set = _add_set(
+            api,
+            u2_session["id"],
+            u2_bench["id"],
+            set_number=1,
+            set_type="working",
+            target_reps_min=5,
+            target_reps_max=5,
+            target_weight=200,
+        )
+        assert _complete(
+            api,
+            u2_session["id"],
+            u2_set["id"],
+            actual_reps=5,
+            actual_weight=200,
+        ).status_code == 200
+        assert api.client.post(f"{PREFIX}/sessions/{u2_session['id']}/finish").status_code == 200
+    finally:
+        api.holder["user"] = api.user1
+
+    base = datetime(2026, 2, 1, 9, 0, tzinfo=timezone.utc)
+    db = api.Session()
+    try:
+        # Completed session 1 (older): Bench + Squat + custom-only exercise named "Free Plank"
+        s_old = WorkoutSession(
+            user_id=api.user1.id,
+            name="Old Completed",
+            status="completed",
+            started_at=base,
+            finished_at=base + timedelta(minutes=40),
+            duration_seconds=2400,
+            client_id=str(uuid.uuid4()),
+        )
+        db.add(s_old)
+        db.flush()
+
+        old_bench = WorkoutSessionExercise(
+            session_id=s_old.id,
+            source_exercise_id=bench["id"],
+            exercise_name_snapshot=bench["name"],
+            sort_order=1,
+            status="completed",
+            operation_key=str(uuid.uuid4()),
+        )
+        old_squat = WorkoutSessionExercise(
+            session_id=s_old.id,
+            source_exercise_id=squat["id"],
+            exercise_name_snapshot=squat["name"],
+            sort_order=2,
+            status="completed",
+            operation_key=str(uuid.uuid4()),
+        )
+        old_custom = WorkoutSessionExercise(
+            session_id=s_old.id,
+            source_exercise_id=None,
+            exercise_name_snapshot="Free Plank",
+            sort_order=3,
+            status="completed",
+            operation_key=str(uuid.uuid4()),
+        )
+        db.add_all([old_bench, old_squat, old_custom])
+        db.flush()
+        db.add_all(
+            [
+                WorkoutSessionSet(
+                    session_exercise_id=old_bench.id,
+                    set_number=1,
+                    set_type="working",
+                    actual_weight=70.0,
+                    actual_reps=8,
+                    completed=True,
+                    completed_at=base + timedelta(minutes=5),
+                    operation_key=str(uuid.uuid4()),
+                ),
+                WorkoutSessionSet(
+                    session_exercise_id=old_squat.id,
+                    set_number=1,
+                    set_type="working",
+                    actual_weight=0.0,
+                    actual_reps=0,
+                    actual_rir=0,
+                    actual_rpe=None,
+                    completed=True,
+                    completed_at=base + timedelta(minutes=12),
+                    operation_key=str(uuid.uuid4()),
+                ),
+                WorkoutSessionSet(
+                    session_exercise_id=old_squat.id,
+                    set_number=2,
+                    set_type="working",
+                    actual_weight=None,
+                    actual_reps=12,
+                    actual_rir=None,
+                    actual_rpe=8.5,
+                    completed=True,
+                    completed_at=base + timedelta(minutes=15),
+                    operation_key=str(uuid.uuid4()),
+                ),
+                WorkoutSessionSet(
+                    session_exercise_id=old_custom.id,
+                    set_number=1,
+                    set_type="working",
+                    actual_weight=10.0,
+                    actual_reps=60,
+                    completed=True,
+                    completed_at=base + timedelta(minutes=20),
+                    operation_key=str(uuid.uuid4()),
+                ),
+            ]
+        )
+
+        # Two completed sessions with IDENTICAL started_at to verify deterministic id DESC tie-breaker
+        tie_time = base + timedelta(days=2)
+        s_tie_low = WorkoutSession(
+            user_id=api.user1.id,
+            name="Tie Lower ID",
+            status="completed",
+            started_at=tie_time,
+            finished_at=tie_time + timedelta(minutes=30),
+            duration_seconds=1800,
+            client_id=str(uuid.uuid4()),
+        )
+        db.add(s_tie_low)
+        db.flush()
+        tie_low_bench = WorkoutSessionExercise(
+            session_id=s_tie_low.id,
+            source_exercise_id=bench["id"],
+            exercise_name_snapshot=bench["name"],
+            sort_order=1,
+            status="completed",
+            operation_key=str(uuid.uuid4()),
+        )
+        db.add(tie_low_bench)
+        db.flush()
+        db.add(
+            WorkoutSessionSet(
+                session_exercise_id=tie_low_bench.id,
+                set_number=1,
+                set_type="working",
+                actual_weight=80.0,
+                actual_reps=8,
+                completed=True,
+                completed_at=tie_time + timedelta(minutes=10),
+                operation_key=str(uuid.uuid4()),
+            )
+        )
+
+        s_tie_high = WorkoutSession(
+            user_id=api.user1.id,
+            name="Tie Higher ID",
+            status="completed",
+            started_at=tie_time,
+            finished_at=tie_time + timedelta(minutes=35),
+            duration_seconds=2100,
+            client_id=str(uuid.uuid4()),
+        )
+        db.add(s_tie_high)
+        db.flush()
+        tie_high_bench = WorkoutSessionExercise(
+            session_id=s_tie_high.id,
+            source_exercise_id=bench["id"],
+            exercise_name_snapshot=bench["name"],
+            sort_order=1,
+            status="completed",
+            operation_key=str(uuid.uuid4()),
+        )
+        tie_high_curl = WorkoutSessionExercise(
+            session_id=s_tie_high.id,
+            source_exercise_id=curl["id"],
+            exercise_name_snapshot=curl["name"],
+            sort_order=2,
+            status="pending",
+            operation_key=str(uuid.uuid4()),
+        )
+        db.add_all([tie_high_bench, tie_high_curl])
+        db.flush()
+        db.add_all(
+            [
+                WorkoutSessionSet(
+                    session_exercise_id=tie_high_bench.id,
+                    set_number=1,
+                    set_type="warmup",
+                    actual_weight=40.0,
+                    actual_reps=10,
+                    actual_rir=4,
+                    actual_rpe=6.0,
+                    completed=True,
+                    completed_at=tie_time + timedelta(minutes=3),
+                    operation_key=str(uuid.uuid4()),
+                ),
+                WorkoutSessionSet(
+                    session_exercise_id=tie_high_bench.id,
+                    set_number=2,
+                    set_type="working",
+                    actual_weight=85.0,
+                    actual_reps=6,
+                    actual_rir=2,
+                    actual_rpe=8.0,
+                    completed=True,
+                    completed_at=tie_time + timedelta(minutes=8),
+                    operation_key=str(uuid.uuid4()),
+                ),
+                WorkoutSessionSet(
+                    session_exercise_id=tie_high_curl.id,
+                    set_number=1,
+                    set_type="working",
+                    actual_weight=15.0,
+                    actual_reps=None,
+                    actual_rir=None,
+                    actual_rpe=None,
+                    completed=False,
+                    completed_at=None,
+                    operation_key=str(uuid.uuid4()),
+                ),
+            ]
+        )
+
+        # Abandoned session NEWER than completed sessions -> must be excluded
+        abandoned_time = base + timedelta(days=5)
+        s_abandoned = WorkoutSession(
+            user_id=api.user1.id,
+            name="Abandoned Newer",
+            status="abandoned",
+            started_at=abandoned_time,
+            finished_at=abandoned_time + timedelta(minutes=5),
+            duration_seconds=300,
+            client_id=str(uuid.uuid4()),
+        )
+        db.add(s_abandoned)
+        db.flush()
+        ab_bench = WorkoutSessionExercise(
+            session_id=s_abandoned.id,
+            source_exercise_id=bench["id"],
+            exercise_name_snapshot=bench["name"],
+            sort_order=1,
+            status="completed",
+            operation_key=str(uuid.uuid4()),
+        )
+        db.add(ab_bench)
+        db.flush()
+        db.add(
+            WorkoutSessionSet(
+                session_exercise_id=ab_bench.id,
+                set_number=1,
+                set_type="working",
+                actual_weight=150.0,
+                actual_reps=1,
+                completed=True,
+                completed_at=abandoned_time + timedelta(minutes=2),
+                operation_key=str(uuid.uuid4()),
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    # Active in_progress session with 5 exercises:
+    # bench (tie-breaker), squat (0 vs NULL), curl (uncompleted set in completed session),
+    # unused_ex (no history), custom "Free Plank" (no source_exercise_id)
+    active = _free_session(api, name="Today Gym")
+    ex_bench = _add_exercise(api, active["id"], exercise_id=bench["id"], sort_order=1)
+    ex_squat = _add_exercise(api, active["id"], exercise_id=squat["id"], sort_order=2)
+    ex_curl = _add_exercise(api, active["id"], exercise_id=curl["id"], sort_order=3)
+    ex_unused = _add_exercise(api, active["id"], exercise_id=unused_ex["id"], sort_order=4)
+    ex_custom = _add_exercise(api, active["id"], name="Free Plank", sort_order=5)
+
+    # Also log a completed set inside the current in_progress session -> must NOT be returned as previous
+    cur_set = _add_set(
+        api,
+        active["id"],
+        ex_bench["id"],
+        set_number=1,
+        set_type="working",
+        target_reps_min=5,
+        target_reps_max=5,
+        target_weight=100,
+    )
+    assert _complete(
+        api, active["id"], cur_set["id"], actual_reps=5, actual_weight=100
+    ).status_code == 200
+
+    resp = api.client.get(f"{PREFIX}/sessions/{active['id']}/previous-results")
+    assert resp.status_code == 200, resp.text
+    payload = resp.json()
+    assert payload["session_id"] == active["id"]
+    items = payload["items"]
+    assert [item["session_exercise_id"] for item in items] == [
+        ex_bench["id"],
+        ex_squat["id"],
+        ex_curl["id"],
+        ex_unused["id"],
+        ex_custom["id"],
+    ]
+
+    # 1. Bench: picked Tie Higher ID (not Tie Lower ID, not Abandoned, not User2, not current in_progress)
+    bench_prev = items[0]
+    assert bench_prev["exercise_id"] == bench["id"]
+    assert bench_prev["previous_session_id"] == s_tie_high.id
+    assert bench_prev["previous_session_name"] == "Tie Higher ID"
+    assert bench_prev["previous_session_date"] is not None
+    assert len(bench_prev["sets"]) == 2
+    assert bench_prev["sets"][0]["set_number"] == 1
+    assert bench_prev["sets"][0]["set_type"] == "warmup"
+    assert bench_prev["sets"][0]["actual_weight"] == 40.0
+    assert bench_prev["sets"][0]["actual_reps"] == 10
+    assert bench_prev["sets"][0]["actual_rir"] == 4
+    assert bench_prev["sets"][0]["actual_rpe"] == 6.0
+    assert bench_prev["sets"][0]["completed"] is True
+    assert bench_prev["sets"][0]["completed_at"] is not None
+    assert bench_prev["sets"][1]["set_number"] == 2
+    assert bench_prev["sets"][1]["actual_weight"] == 85.0
+    assert bench_prev["sets"][1]["actual_reps"] == 6
+
+    # 2. Squat: explicit 0 vs NULL preserved
+    squat_prev = items[1]
+    assert squat_prev["previous_session_id"] == s_old.id
+    assert squat_prev["sets"][0]["actual_weight"] == 0.0
+    assert squat_prev["sets"][0]["actual_reps"] == 0
+    assert squat_prev["sets"][0]["actual_rir"] == 0
+    assert squat_prev["sets"][0]["actual_rpe"] is None
+    assert squat_prev["sets"][1]["actual_weight"] is None
+    assert squat_prev["sets"][1]["actual_reps"] == 12
+    assert squat_prev["sets"][1]["actual_rir"] is None
+    assert squat_prev["sets"][1]["actual_rpe"] == 8.5
+
+    # 3. Curl: preserves uncompleted set with NULL fields
+    curl_prev = items[2]
+    assert curl_prev["previous_session_id"] == s_tie_high.id
+    assert curl_prev["sets"][0]["completed"] is False
+    assert curl_prev["sets"][0]["completed_at"] is None
+    assert curl_prev["sets"][0]["actual_weight"] == 15.0
+    assert curl_prev["sets"][0]["actual_reps"] is None
+
+    # 4. Unused exercise: empty previous state
+    unused_prev = items[3]
+    assert unused_prev["exercise_id"] == unused_ex["id"]
+    assert unused_prev["previous_session_id"] is None
+    assert unused_prev["previous_session_name"] is None
+    assert unused_prev["previous_session_date"] is None
+    assert unused_prev["sets"] == []
+
+    # 5. Custom exercise without source_exercise_id: never matched by name "Free Plank"
+    custom_prev = items[4]
+    assert custom_prev["exercise_id"] is None
+    assert custom_prev["previous_session_id"] is None
+    assert custom_prev["previous_session_name"] is None
+    assert custom_prev["previous_session_date"] is None
+    assert custom_prev["sets"] == []
+
+    # Single endpoint uses the exact same business logic and schema
+    single_bench = api.client.get(f"{PREFIX}/exercises/{bench['id']}/previous")
+    assert single_bench.status_code == 200, single_bench.text
+    expected_bench = {k: v for k, v in bench_prev.items() if k != "session_exercise_id"}
+    assert single_bench.json() == expected_bench
+
+    single_unused = api.client.get(f"{PREFIX}/exercises/{unused_ex['id']}/previous")
+    assert single_unused.status_code == 200, single_unused.text
+    expected_unused = {k: v for k, v in unused_prev.items() if k != "session_exercise_id"}
+    assert single_unused.json() == expected_unused
+
+    # Current completed session must exclude itself when queried for previous results
+    completed_self = api.client.get(
+        f"{PREFIX}/sessions/{s_tie_high.id}/previous-results"
+    )
+    assert completed_self.status_code == 200, completed_self.text
+    self_items = completed_self.json()["items"]
+    assert self_items[0]["previous_session_id"] == s_tie_low.id
+
+    # Missing or foreign session_id / exercise_id -> 404
+    assert api.client.get(f"{PREFIX}/sessions/999999/previous-results").status_code == 404
+    assert api.client.get(f"{PREFIX}/sessions/{u2_session['id']}/previous-results").status_code == 404
+    assert api.client.get(f"{PREFIX}/exercises/999999/previous").status_code == 404
+    assert api.client.get(f"{PREFIX}/exercises/{user2_ex['id']}/previous").status_code == 404
+
+
+def test_previous_results_query_count_is_constant_regardless_of_exercise_count(api):
+    exercises = [_create_personal_exercise(api, _name(f"QC Ex {i}")) for i in range(6)]
+
+    # Seed one completed session containing all 6 exercises with 2 sets each
+    completed = _free_session(api, name="History Seed")
+    for idx, ex in enumerate(exercises, start=1):
+        se = _add_exercise(api, completed["id"], exercise_id=ex["id"], sort_order=idx)
+        for set_num in (1, 2):
+            s = _add_set(
+                api,
+                completed["id"],
+                se["id"],
+                set_number=set_num,
+                set_type="working",
+                target_reps_min=8,
+                target_reps_max=8,
+                target_weight=50 + idx,
+            )
+            assert _complete(
+                api,
+                completed["id"],
+                s["id"],
+                actual_reps=8,
+                actual_weight=50 + idx,
+            ).status_code == 200
+    assert api.client.post(f"{PREFIX}/sessions/{completed['id']}/finish").status_code == 200
+
+    # Active session with 1 exercise
+    active = _free_session(api, name="Query Count Check")
+    _add_exercise(api, active["id"], exercise_id=exercises[0]["id"], sort_order=1)
+
+    engine = api.db.get_bind()
+    resp_one, queries_one = _count_queries(
+        engine,
+        lambda: api.client.get(f"{PREFIX}/sessions/{active['id']}/previous-results"),
+    )
+    assert resp_one.status_code == 200
+    assert len(resp_one.json()["items"]) == 1
+    assert len(resp_one.json()["items"][0]["sets"]) == 2
+
+    # Add 5 more exercises (total 6) to the same active session
+    for idx, ex in enumerate(exercises[1:], start=2):
+        _add_exercise(api, active["id"], exercise_id=ex["id"], sort_order=idx)
+
+    resp_six, queries_six = _count_queries(
+        engine,
+        lambda: api.client.get(f"{PREFIX}/sessions/{active['id']}/previous-results"),
+    )
+    assert resp_six.status_code == 200
+    assert len(resp_six.json()["items"]) == 6
+    assert all(len(item["sets"]) == 2 for item in resp_six.json()["items"])
+
+    # Strictly O(1) SQL queries: adding 5x more exercises must NOT increase SQL query count
+    assert len(queries_six) == len(queries_one)
+    assert len(queries_six) <= 4
+
+
+def test_rest_seconds_inheritance_template_and_schedule(api):
+    # Direct unit verification of the complete truth table including (None, None) -> None
+    assert _resolve_rest_seconds(60, 90) == 60
+    assert _resolve_rest_seconds(0, 90) == 0
+    assert _resolve_rest_seconds(None, 90) == 90
+    assert _resolve_rest_seconds(None, 120) == 120
+    assert _resolve_rest_seconds(None, 0) == 0
+    assert _resolve_rest_seconds(None, None) is None
+
+    bench = _system_exercise(api, "Bench Press")
+    squat = _create_personal_exercise(api, _name("Barbell Squat"))
+    tpl = _template(api, name="Rest Inheritance Template")
+
+    # Exercise 1: exercise rest_seconds = 90; sets cover 60, 0, NULL
+    r_ex1 = api.client.post(
+        f"{PREFIX}/templates/{tpl['id']}/exercises",
+        json={"exercise_id": bench["id"], "rest_seconds": 90},
+    )
+    assert r_ex1.status_code == 201, r_ex1.text
+    ex1 = r_ex1.json()
+    _template_set(api, tpl["id"], ex1["id"], set_number=1, rest_seconds=60)
+    _template_set(api, tpl["id"], ex1["id"], set_number=2, rest_seconds=0)
+    _template_set(api, tpl["id"], ex1["id"], set_number=3, rest_seconds=None)
+
+    # Exercise 2: exercise rest_seconds = 120; set has NULL -> inherits 120
+    r_ex2 = api.client.post(
+        f"{PREFIX}/templates/{tpl['id']}/exercises",
+        json={"exercise_id": squat["id"], "rest_seconds": 120},
+    )
+    assert r_ex2.status_code == 201, r_ex2.text
+    ex2 = r_ex2.json()
+    _template_set(api, tpl["id"], ex2["id"], set_number=1, rest_seconds=None)
+
+    # Scenario 1: Session started from Template
+    r_from_tpl = api.client.post(
+        f"{PREFIX}/sessions/from-template/{tpl['id']}",
+        json={"client_id": str(uuid.uuid4())},
+    )
+    assert r_from_tpl.status_code == 201, r_from_tpl.text
+    tpl_session = r_from_tpl.json()
+    assert [s["rest_seconds"] for s in tpl_session["exercises"][0]["sets"]] == [60, 0, 90]
+    assert [s["rest_seconds"] for s in tpl_session["exercises"][1]["sets"]] == [120]
+    assert api.client.post(f"{PREFIX}/sessions/{tpl_session['id']}/abandon").status_code == 200
+
+    # Scenario 2: Session started from Schedule (copied from template into program week)
+    prog = _program(api)
+    week = _week(api, prog["id"], week_number=1)
+    entries = _schedule(
+        api,
+        prog["id"],
+        week["id"],
+        [{"day_of_week": 1, "template_id": tpl["id"], "title": "Day 1"}],
+    )
+    sched_session = _session_from_schedule(api, prog["id"], week["id"], entries[0]["id"])
+    assert [s["rest_seconds"] for s in sched_session["exercises"][0]["sets"]] == [60, 0, 90]
+    assert [s["rest_seconds"] for s in sched_session["exercises"][1]["sets"]] == [120]
+    assert api.client.post(f"{PREFIX}/sessions/{sched_session['id']}/abandon").status_code == 200
+
+    # Verify both copy helpers preserve NULL when both set.rest_seconds and source.rest_seconds are None
+    db = api.Session()
+    try:
+        stub_session = WorkoutSession(
+            user_id=api.user1.id,
+            name="Null Rest Stub",
+            status="completed",
+            client_id=str(uuid.uuid4()),
+        )
+        db.add(stub_session)
+        db.flush()
+
+        null_set = SimpleNamespace(
+            set_number=1,
+            set_type="working",
+            target_reps_min=8,
+            target_reps_max=10,
+            target_weight=None,
+            target_rir=None,
+            target_rpe=None,
+            rest_seconds=None,
+        )
+        tpl_stub = SimpleNamespace(
+            exercises=[
+                SimpleNamespace(
+                    id=1,
+                    exercise_id=bench["id"],
+                    exercise=SimpleNamespace(name=bench["name"]),
+                    sort_order=1,
+                    notes=None,
+                    rest_seconds=None,
+                    sets=[null_set],
+                )
+            ]
+        )
+        sched_stub = SimpleNamespace(
+            exercises=[
+                SimpleNamespace(
+                    id=2,
+                    source_exercise_id=squat["id"],
+                    exercise_name_snapshot=squat["name"],
+                    sort_order=2,
+                    notes=None,
+                    rest_seconds=None,
+                    sets=[null_set],
+                )
+            ]
+        )
+        _copy_template(db, stub_session, tpl_stub)
+        _copy_schedule_entry(db, stub_session, sched_stub)
+        db.commit()
+
+        copied_sets = (
+            db.query(WorkoutSessionSet)
+            .join(
+                WorkoutSessionExercise,
+                WorkoutSessionSet.session_exercise_id == WorkoutSessionExercise.id,
+            )
+            .filter(WorkoutSessionExercise.session_id == stub_session.id)
+            .all()
+        )
+        assert len(copied_sets) == 2
+        assert all(row.rest_seconds is None for row in copied_sets)
+    finally:
+        db.close()
 

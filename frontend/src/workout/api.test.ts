@@ -8,15 +8,18 @@ import {
   createOperationKey,
   createSessionFromSchedule,
   createSessionFromTemplate,
+  deleteSessionExercise,
   deleteSessionSet,
   finishSession,
   getActiveSession,
   getExerciseDetail,
+  getExercisePreviousResults,
   getProgramDetail,
   getProgramSchedule,
   getScheduleEntryDetail,
   getSessionDetail,
   getSessionHistory,
+  getSessionPreviousResults,
   getSessionsSummary,
   getTemplateDetail,
   listExercises,
@@ -25,6 +28,8 @@ import {
   listTemplates,
   patchSessionSetActual,
   uncompleteSessionSet,
+  updateSession,
+  updateSessionExercise,
 } from './api';
 import type { PatchSessionSetActualInput } from './types';
 
@@ -72,6 +77,12 @@ describe('workout API wrappers', () => {
     await getSessionDetail(17);
     expect(fetchMock.mock.calls[2][0]).toBe('/api/v1/workouts/sessions/17');
 
+    await getSessionPreviousResults(17);
+    expect(fetchMock.mock.calls[3][0]).toBe('/api/v1/workouts/sessions/17/previous-results');
+
+    await getExercisePreviousResults(88);
+    expect(fetchMock.mock.calls[4][0]).toBe('/api/v1/workouts/exercises/88/previous');
+
     await getSessionHistory({
       status: 'completed',
       program_id: 3,
@@ -79,9 +90,34 @@ describe('workout API wrappers', () => {
       limit: 20,
       offset: 40,
     });
-    expect(fetchMock.mock.calls[3][0]).toBe(
+    expect(fetchMock.mock.calls[5][0]).toBe(
       '/api/v1/workouts/sessions?status=completed&program_id=3&date_from=2026-12-01&limit=20&offset=40',
     );
+  });
+
+  it('calls session update, exercise update, and exercise delete endpoints', async () => {
+    const fetchMock = mockJsonFetch({ id: 10 });
+
+    await updateSession(10, { name: 'Updated', notes: null });
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/v1/workouts/sessions/10');
+    expect(fetchMock.mock.calls[0][1]?.method).toBe('PATCH');
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({
+      name: 'Updated',
+      notes: null,
+    });
+
+    await updateSessionExercise(10, 5, { sort_order: 2, notes: 'Pause' });
+    expect(fetchMock.mock.calls[1][0]).toBe('/api/v1/workouts/sessions/10/exercises/5');
+    expect(fetchMock.mock.calls[1][1]?.method).toBe('PATCH');
+    expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body))).toEqual({
+      sort_order: 2,
+      notes: 'Pause',
+    });
+
+    const deleteMock = mockJsonFetch(null, 204);
+    await expect(deleteSessionExercise(10, 5)).resolves.toBeNull();
+    expect(deleteMock.mock.calls[0][0]).toBe('/api/v1/workouts/sessions/10/exercises/5');
+    expect(deleteMock.mock.calls[0][1]?.method).toBe('DELETE');
   });
 
   it('requires client_id on session creation and preserves it across retries', async () => {

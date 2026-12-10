@@ -31,6 +31,7 @@ import {
   type SessionCloseAction,
   type SessionClosedResult,
 } from './useActiveSessionControl';
+import { useGymSessionController } from './gym/useGymSessionController';
 
 export interface ActiveSessionScreenProps {
   session: SessionDetail;
@@ -151,6 +152,7 @@ export default function ActiveSessionScreen({
     activeSessionId: session.id,
     onClosed,
   });
+  const gym = useGymSessionController({ session });
 
   // Only a confirmation explicitly bound to the currently displayed session.id is valid.
   const activeConfirmation =
@@ -408,6 +410,40 @@ export default function ActiveSessionScreen({
           )}
         </p>
       </div>
+
+      {gym.retryMetadataHealth === 'retry_metadata_unrecoverable' && (
+        <div className="workout-error-box" role="alert">
+          <p>
+            {t(
+              'Срок серверного ограничения Retry-After неизвестен. Автоматическая синхронизация приостановлена. Локальные изменения не будут отправлены до безопасного восстановления.',
+            )}
+          </p>
+          {!gym.unrecoverableAcknowledged ? (
+            <button
+              type="button"
+              className="secondary-button compact"
+              onClick={() => gym.acknowledgeUnrecoverableRetryMetadata()}
+            >
+              <span>{t('Понятно')}</span>
+            </button>
+          ) : (
+            <p className="workout-muted">
+              {t('Ознакомление подтверждено. Автоматическая отправка по-прежнему заблокирована.')}
+            </p>
+          )}
+        </div>
+      )}
+
+      {!gym.isPersisted && (
+        <div className="workout-error-box" role="alert">
+          <p>
+            {gym.persistenceError ??
+              t(
+                'Не удалось сохранить локальные изменения на устройстве. Не закрывайте приложение, чтобы не потерять данные.',
+              )}
+          </p>
+        </div>
+      )}
 
       {control.error && control.error.sessionId === session.id && !activeConfirmation && (
         <div className="workout-error-box" role="alert">

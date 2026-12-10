@@ -22,6 +22,8 @@ export const workoutKeys = {
     active: () => ['workouts', 'sessions', 'active'] as const,
     summary: () => ['workouts', 'sessions', 'summary'] as const,
     detail: (sessionId: number) => ['workouts', 'sessions', 'detail', sessionId] as const,
+    previousResults: (sessionId: number) =>
+      ['workouts', 'sessions', 'previousResults', sessionId] as const,
     history: (filters?: SessionHistoryFilters) =>
       ['workouts', 'sessions', 'history', normalized(filters)] as const,
   },
@@ -45,6 +47,7 @@ export const workoutKeys = {
     list: (filters?: ExerciseListFilters) =>
       ['workouts', 'exercises', 'list', normalized(filters)] as const,
     detail: (exerciseId: number) => ['workouts', 'exercises', 'detail', exerciseId] as const,
+    previous: (exerciseId: number) => ['workouts', 'exercises', 'previous', exerciseId] as const,
   },
   muscleGroups: () => ['workouts', 'muscleGroups'] as const,
 } as const;

@@ -25,7 +25,13 @@ from .common import (
     get_owned_exercise,
     replace_muscle_groups,
 )
-from .schemas import ExerciseListOut, ExerciseOut, MuscleGroupOut
+from .schemas import (
+    ExerciseListOut,
+    ExerciseOut,
+    MuscleGroupOut,
+    PreviousExerciseResultOut,
+)
+from .sessions import empty_previous_result, get_previous_results_for_exercises
 
 router = APIRouter()
 
@@ -167,6 +173,20 @@ def get_exercise_detail(
     user: User = Depends(current_user),
 ):
     return exercise_out(get_exercise(db, user, exercise_id))
+
+
+@router.get(
+    "/exercises/{exercise_id}/previous",
+    response_model=PreviousExerciseResultOut,
+)
+def get_exercise_previous_results(
+    exercise_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+):
+    exercise = get_exercise(db, user, exercise_id)
+    results = get_previous_results_for_exercises(db, user, [exercise.id])
+    return results.get(exercise.id) or empty_previous_result(exercise.id)
 
 
 @router.post("/exercises", status_code=201, response_model=ExerciseOut)

@@ -5,10 +5,21 @@ const DEFAULT_TIMEOUT_MS = 15_000;
 
 export type ApiErrorCode = 'http' | 'network' | 'timeout' | 'aborted';
 
+export const MAX_SAFE_TIMESTAMP_MS = 8_640_000_000_000_000;
+
+export type RetryAfterStatus = 'none' | 'valid' | 'invalid' | 'overflow';
+
+export type RetryAfterParseResult =
+  | { status: 'none'; delayMs: null; deadlineMs: null }
+  | { status: 'valid'; delayMs: number; deadlineMs: number }
+  | { status: 'invalid'; delayMs: null; deadlineMs: null }
+  | { status: 'overflow'; delayMs: null; deadlineMs: null };
+
 export interface ApiErrorInit {
   status: number | null;
   detail: unknown;
   retryAfterMs: number | null;
+  retryAfterStatus?: RetryAfterStatus;
   code: ApiErrorCode;
 }
 
@@ -16,6 +27,7 @@ export class ApiError extends Error {
   readonly status: number | null;
   readonly detail: unknown;
   readonly retryAfterMs: number | null;
+  readonly retryAfterStatus: RetryAfterStatus;
   readonly code: ApiErrorCode;
   readonly isAuthExpired: boolean;
 
@@ -25,6 +37,8 @@ export class ApiError extends Error {
     this.status = init.status;
     this.detail = init.detail;
     this.retryAfterMs = init.retryAfterMs;
+    this.retryAfterStatus =
+      init.retryAfterStatus ?? (init.retryAfterMs !== null ? 'valid' : 'none');
     this.code = init.code;
     this.isAuthExpired = init.status === 401;
   }
@@ -34,19 +48,66 @@ export interface RequestOptions extends RequestInit {
   timeoutMs?: number;
 }
 
-export function parseRetryAfterMs(headerValue: string | null, now = Date.now()): number | null {
-  if (!headerValue) return null;
+export function parseRetryAfterDetail(
+  headerValue: string | null,
+  now = Date.now(),
+): RetryAfterParseResult {
+  if (!headerValue) {
+    return { status: 'none', delayMs: null, deadlineMs: null };
+  }
   const trimmed = headerValue.trim();
-  if (!trimmed) return null;
+  if (!trimmed) {
+    return { status: 'none', delayMs: null, deadlineMs: null };
+  }
 
   if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
     const seconds = Number(trimmed);
-    return Number.isFinite(seconds) && seconds >= 0 ? Math.round(seconds * 1000) : null;
+    if (!Number.isFinite(seconds)) {
+      return { status: 'overflow', delayMs: null, deadlineMs: null };
+    }
+    const delayMs = Math.round(seconds * 1000);
+    if (!Number.isFinite(delayMs) || !Number.isSafeInteger(delayMs)) {
+      return { status: 'overflow', delayMs: null, deadlineMs: null };
+    }
+    const deadlineMs = now + delayMs;
+    if (
+      !Number.isFinite(deadlineMs) ||
+      !Number.isSafeInteger(deadlineMs) ||
+      deadlineMs > MAX_SAFE_TIMESTAMP_MS
+    ) {
+      return { status: 'overflow', delayMs: null, deadlineMs: null };
+    }
+    return { status: 'valid', delayMs, deadlineMs };
+  }
+
+  // Reject negative numbers explicitly before Date.parse, which can interpret some
+  // numeric strings as years in V8.
+  if (/^[+-]\d+(?:\.\d+)?$/.test(trimmed)) {
+    return { status: 'invalid', delayMs: null, deadlineMs: null };
   }
 
   const parsedDate = Date.parse(trimmed);
-  if (Number.isNaN(parsedDate)) return null;
-  return Math.max(0, parsedDate - now);
+  if (Number.isNaN(parsedDate) || !Number.isFinite(parsedDate)) {
+    return { status: 'invalid', delayMs: null, deadlineMs: null };
+  }
+  if (!Number.isSafeInteger(parsedDate) || parsedDate > MAX_SAFE_TIMESTAMP_MS) {
+    return { status: 'overflow', delayMs: null, deadlineMs: null };
+  }
+  const delayMs = Math.max(0, parsedDate - now);
+  const deadlineMs = Math.max(now, parsedDate);
+  if (
+    !Number.isSafeInteger(delayMs) ||
+    !Number.isSafeInteger(deadlineMs) ||
+    deadlineMs > MAX_SAFE_TIMESTAMP_MS
+  ) {
+    return { status: 'overflow', delayMs: null, deadlineMs: null };
+  }
+  return { status: 'valid', delayMs, deadlineMs };
+}
+
+export function parseRetryAfterMs(headerValue: string | null, now = Date.now()): number | null {
+  const parsed = parseRetryAfterDetail(headerValue, now);
+  return parsed.status === 'valid' ? parsed.delayMs : null;
 }
 
 interface ValidationIssue {
@@ -170,7 +231,7 @@ export async function request<T = any>(path: string, options: RequestOptions = {
     const rawText = response.status === 204 ? '' : await response.text();
 
     if (!response.ok) {
-      const retryAfterMs = parseRetryAfterMs(response.headers.get('Retry-After'));
+      const retryAfterParsed = parseRetryAfterDetail(response.headers.get('Retry-After'));
       let detail: unknown = null;
       if (rawText) {
         try {
@@ -186,7 +247,8 @@ export async function request<T = any>(path: string, options: RequestOptions = {
       throw new ApiError(message, {
         status: response.status,
         detail,
-        retryAfterMs,
+        retryAfterMs: retryAfterParsed.delayMs,
+        retryAfterStatus: retryAfterParsed.status,
         code: 'http',
       });
     }

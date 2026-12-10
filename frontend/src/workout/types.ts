@@ -246,6 +246,45 @@ export interface SessionOverviewSummary {
   latest_completed: LatestCompletedSession | null;
 }
 
+export interface PreviousSet {
+  set_number: number;
+  set_type: SetType | string;
+  actual_weight: number | null;
+  actual_reps: number | null;
+  actual_rir: number | null;
+  actual_rpe: number | null;
+  completed: boolean;
+  completed_at: string | null;
+}
+
+export interface PreviousExerciseResult {
+  exercise_id: number | null;
+  previous_session_id: number | null;
+  previous_session_name: string | null;
+  previous_session_date: string | null;
+  sets: PreviousSet[];
+}
+
+export interface SessionExercisePreviousResult extends PreviousExerciseResult {
+  session_exercise_id: number;
+}
+
+export interface SessionPreviousResults {
+  session_id: number;
+  items: SessionExercisePreviousResult[];
+}
+
+export interface UpdateSessionInput {
+  name?: string;
+  notes?: string | null;
+}
+
+export interface UpdateSessionExerciseInput {
+  name?: string;
+  sort_order?: number;
+  notes?: string | null;
+}
+
 export interface CreateFreeSessionInput {
   client_id: string;
   name?: string | null;
