@@ -119,28 +119,126 @@ function classifyPersistedRetryMetadata(
   return 'valid_deadline';
 }
 
-function openRetryDatabase(): Promise<IDBDatabase> {
+interface OpenDatabaseHandle {
+  db: IDBDatabase;
+  isClosedOrStale: () => boolean;
+  onVersionChange: (listener: () => void) => () => void;
+  close: () => void;
+}
+
+function closeDbSafely(db: IDBDatabase | null | undefined): void {
+  if (!db) return;
+  try {
+    db.close();
+  } catch {
+    // ignore close errors
+  }
+}
+
+function openRetryDatabase(): Promise<OpenDatabaseHandle> {
   return new Promise((resolve, reject) => {
+    let settled = false;
     try {
       const request = indexedDB.open(IDB_NAME, IDB_VERSION);
       request.onupgradeneeded = () => {
-        const db = request.result;
-        if (!db.objectStoreNames.contains(IDB_STORE)) {
-          db.createObjectStore(IDB_STORE, { keyPath: 'sessionId' });
-        }
-        if (!db.objectStoreNames.contains(IDB_DRAFTS_STORE)) {
-          db.createObjectStore(IDB_DRAFTS_STORE, { keyPath: 'sessionId' });
+        try {
+          const db = request.result;
+          if (!db.objectStoreNames.contains(IDB_STORE)) {
+            db.createObjectStore(IDB_STORE, { keyPath: 'sessionId' });
+          }
+          if (!db.objectStoreNames.contains(IDB_DRAFTS_STORE)) {
+            db.createObjectStore(IDB_DRAFTS_STORE, { keyPath: 'sessionId' });
+          }
+        } catch (err) {
+          try {
+            request.transaction?.abort();
+          } catch {
+            // ignore abort errors if transaction is already finished/aborted
+          }
+          if (!settled) {
+            settled = true;
+            reject(err);
+          }
         }
       };
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () =>
+      request.onsuccess = () => {
+        const db = request.result;
+        if (settled) {
+          closeDbSafely(db);
+          return;
+        }
+        settled = true;
+        let versionChanged = false;
+        let closed = false;
+        const listeners = new Set<() => void>();
+        const close = () => {
+          if (closed) return;
+          closed = true;
+          try {
+            db.onversionchange = null;
+          } catch {
+            // ignore
+          }
+          closeDbSafely(db);
+        };
+        db.onversionchange = () => {
+          versionChanged = true;
+          close();
+          for (const listener of Array.from(listeners)) {
+            try {
+              listener();
+            } catch {
+              // ignore
+            }
+          }
+        };
+        resolve({
+          db,
+          isClosedOrStale: () => versionChanged || closed,
+          onVersionChange: (listener: () => void) => {
+            listeners.add(listener);
+            return () => {
+              listeners.delete(listener);
+            };
+          },
+          close,
+        });
+      };
+      request.onerror = () => {
+        if (settled) return;
+        settled = true;
         reject(request.error ?? new Error('Не удалось открыть IndexedDB для Retry-After.'));
-      request.onblocked = () =>
+      };
+      request.onblocked = () => {
+        if (settled) return;
+        settled = true;
         reject(new Error('IndexedDB заблокирована другим подключением.'));
+      };
     } catch (err) {
-      reject(err);
+      if (!settled) {
+        settled = true;
+        reject(err);
+      }
     }
   });
+}
+
+function runWithDatabase<T>(
+  op: (handle: OpenDatabaseHandle) => Promise<T>,
+  onError: (err: unknown) => T,
+): Promise<T> {
+  return openRetryDatabase()
+    .then(async (handle) => {
+      try {
+        if (handle.isClosedOrStale()) {
+          return onError(new Error('Соединение с IndexedDB было закрыто (versionchange).'));
+        }
+        return await op(handle);
+      } finally {
+        handle.close();
+      }
+    })
+    .catch((err) => onError(err));
 }
 
 export function createIndexedDbRetryMetadataBackend(): RetryMetadataBackend {
@@ -164,90 +262,118 @@ export function createIndexedDbRetryMetadataBackend(): RetryMetadataBackend {
           metadata: null,
         };
       }
-      let db: IDBDatabase | null = null;
-      try {
-        db = await openRetryDatabase();
-        const database = db;
-        return await new Promise<RetryMetadataReadResult>((resolve) => {
-          const tx = database.transaction(IDB_STORE, 'readonly');
-          const store = tx.objectStore(IDB_STORE);
-          const req = store.get(sessionId);
-          req.onsuccess = () => {
-            const raw = req.result as unknown;
-            if (raw === undefined || raw === null) {
-              resolve({
-                kind: 'absent',
+      return runWithDatabase<RetryMetadataReadResult>(
+        (handle) =>
+          new Promise<RetryMetadataReadResult>((resolve) => {
+            let done = false;
+            const unsubscribe = handle.onVersionChange(() => {
+              finish({
+                kind: 'transient_read_error',
                 available: true,
                 found: false,
-                corrupted: false,
-                error: null,
+                corrupted: true,
+                error: 'Соединение с IndexedDB закрыто из-за обновления версии.',
                 metadata: null,
               });
-              return;
-            }
-            const classification = classifyPersistedRetryMetadata(raw, sessionId);
-            if (classification !== 'valid_deadline') {
-              const errorMsg =
-                classification === 'unknown_version'
-                  ? 'Неподдерживаемая версия метаданных Retry-After в IndexedDB.'
-                  : classification === 'invalid_timestamp'
-                    ? 'Некорректная метка времени Retry-After в IndexedDB.'
-                    : 'Повреждены сохранённые метаданные Retry-After в IndexedDB.';
-              resolve({
-                kind: classification,
+            });
+            const finish = (result: RetryMetadataReadResult) => {
+              if (done) return;
+              done = true;
+              unsubscribe();
+              resolve(result);
+            };
+            const tx = handle.db.transaction(IDB_STORE, 'readonly');
+            const store = tx.objectStore(IDB_STORE);
+            const req = store.get(sessionId);
+            req.onsuccess = () => {
+              const raw = req.result as unknown;
+              if (raw === undefined || raw === null) {
+                finish({
+                  kind: 'absent',
+                  available: true,
+                  found: false,
+                  corrupted: false,
+                  error: null,
+                  metadata: null,
+                });
+                return;
+              }
+              const classification = classifyPersistedRetryMetadata(raw, sessionId);
+              if (classification !== 'valid_deadline') {
+                const errorMsg =
+                  classification === 'unknown_version'
+                    ? 'Неподдерживаемая версия метаданных Retry-After в IndexedDB.'
+                    : classification === 'invalid_timestamp'
+                      ? 'Некорректная метка времени Retry-After в IndexedDB.'
+                      : 'Повреждены сохранённые метаданные Retry-After в IndexedDB.';
+                finish({
+                  kind: classification,
+                  available: true,
+                  found: true,
+                  corrupted: true,
+                  error: errorMsg,
+                  metadata: null,
+                });
+                return;
+              }
+              const validRaw = raw as PersistedRetryMetadata;
+              finish({
+                kind: 'valid_deadline',
                 available: true,
                 found: true,
+                corrupted: false,
+                error: null,
+                metadata: {
+                  version: 1,
+                  sessionId: validRaw.sessionId,
+                  rateLimitUntilMs: validRaw.rateLimitUntilMs ?? null,
+                  rateLimitMessage: validRaw.rateLimitMessage ?? null,
+                  rateLimitOverflowError: validRaw.rateLimitOverflowError ?? null,
+                  updatedAt: validRaw.updatedAt,
+                  writeSeq: validRaw.writeSeq,
+                },
+              });
+            };
+            req.onerror = () => {
+              finish({
+                kind: 'transient_read_error',
+                available: true,
+                found: false,
                 corrupted: true,
-                error: errorMsg,
+                error: req.error?.message ?? 'Ошибка чтения IndexedDB.',
                 metadata: null,
               });
-              return;
-            }
-            const validRaw = raw as PersistedRetryMetadata;
-            resolve({
-              kind: 'valid_deadline',
-              available: true,
-              found: true,
-              corrupted: false,
-              error: null,
-              metadata: {
-                version: 1,
-                sessionId: validRaw.sessionId,
-                rateLimitUntilMs: validRaw.rateLimitUntilMs ?? null,
-                rateLimitMessage: validRaw.rateLimitMessage ?? null,
-                rateLimitOverflowError: validRaw.rateLimitOverflowError ?? null,
-                updatedAt: validRaw.updatedAt,
-                writeSeq: validRaw.writeSeq,
-              },
-            });
-          };
-          req.onerror = () => {
-            resolve({
-              kind: 'transient_read_error',
-              available: true,
-              found: false,
-              corrupted: true,
-              error: req.error?.message ?? 'Ошибка чтения IndexedDB.',
-              metadata: null,
-            });
-          };
-        });
-      } catch (err) {
-        return {
+            };
+            tx.onerror = () => {
+              finish({
+                kind: 'transient_read_error',
+                available: true,
+                found: false,
+                corrupted: true,
+                error: tx.error?.message ?? 'Ошибка транзакции чтения IndexedDB.',
+                metadata: null,
+              });
+            };
+            tx.onabort = () => {
+              finish({
+                kind: 'transient_read_error',
+                available: true,
+                found: false,
+                corrupted: true,
+                error: tx.error?.message ?? 'Транзакция чтения IndexedDB прервана.',
+                metadata: null,
+              });
+            };
+          }),
+        (err) => ({
           kind: 'transient_read_error',
           available: true,
           found: false,
           corrupted: true,
           error: err instanceof Error && err.message ? err.message : 'Ошибка доступа к IndexedDB.',
           metadata: null,
-        };
-      } finally {
-        try {
-          db?.close();
-        } catch {
-          // ignore close errors
-        }
-      }
+        }),
+      );
     },
 
     async write(
@@ -257,88 +383,98 @@ export function createIndexedDbRetryMetadataBackend(): RetryMetadataBackend {
       if (!this.isAvailable()) {
         return { ok: false, available: false, error: 'IndexedDB недоступна.' };
       }
-      let db: IDBDatabase | null = null;
-      try {
-        db = await openRetryDatabase();
-        const database = db;
-        return await new Promise<RetryMetadataWriteResult>((resolve) => {
-          const tx = database.transaction(IDB_STORE, 'readwrite');
-          const store = tx.objectStore(IDB_STORE);
-          store.put({ ...record, sessionId });
-          tx.oncomplete = () => resolve({ ok: true, available: true, error: null });
-          tx.onerror = () =>
-            resolve({
-              ok: false,
-              available: true,
-              error: tx.error?.message ?? 'Ошибка записи Retry-After в IndexedDB.',
+      return runWithDatabase<RetryMetadataWriteResult>(
+        (handle) =>
+          new Promise<RetryMetadataWriteResult>((resolve) => {
+            let done = false;
+            const unsubscribe = handle.onVersionChange(() => {
+              finish({
+                ok: false,
+                available: true,
+                error: 'Соединение с IndexedDB закрыто из-за обновления версии.',
+              });
             });
-          tx.onabort = () =>
-            resolve({
-              ok: false,
-              available: true,
-              error: tx.error?.message ?? 'Транзакция IndexedDB прервана.',
-            });
-        });
-      } catch (err) {
-        return {
+            const finish = (result: RetryMetadataWriteResult) => {
+              if (done) return;
+              done = true;
+              unsubscribe();
+              resolve(result);
+            };
+            const tx = handle.db.transaction(IDB_STORE, 'readwrite');
+            const store = tx.objectStore(IDB_STORE);
+            store.put({ ...record, sessionId });
+            tx.oncomplete = () => finish({ ok: true, available: true, error: null });
+            tx.onerror = () =>
+              finish({
+                ok: false,
+                available: true,
+                error: tx.error?.message ?? 'Ошибка записи Retry-After в IndexedDB.',
+              });
+            tx.onabort = () =>
+              finish({
+                ok: false,
+                available: true,
+                error: tx.error?.message ?? 'Транзакция IndexedDB прервана.',
+              });
+          }),
+        (err) => ({
           ok: false,
           available: true,
           error:
             err instanceof Error && err.message
               ? err.message
               : 'Не удалось сохранить Retry-After в IndexedDB.',
-        };
-      } finally {
-        try {
-          db?.close();
-        } catch {
-          // ignore close errors
-        }
-      }
+        }),
+      );
     },
 
     async remove(sessionId: number): Promise<RetryMetadataWriteResult> {
       if (!this.isAvailable()) {
         return { ok: true, available: false, error: null };
       }
-      let db: IDBDatabase | null = null;
-      try {
-        db = await openRetryDatabase();
-        const database = db;
-        return await new Promise<RetryMetadataWriteResult>((resolve) => {
-          const tx = database.transaction(IDB_STORE, 'readwrite');
-          const store = tx.objectStore(IDB_STORE);
-          store.delete(sessionId);
-          tx.oncomplete = () => resolve({ ok: true, available: true, error: null });
-          tx.onerror = () =>
-            resolve({
-              ok: false,
-              available: true,
-              error: tx.error?.message ?? 'Ошибка удаления Retry-After из IndexedDB.',
+      return runWithDatabase<RetryMetadataWriteResult>(
+        (handle) =>
+          new Promise<RetryMetadataWriteResult>((resolve) => {
+            let done = false;
+            const unsubscribe = handle.onVersionChange(() => {
+              finish({
+                ok: false,
+                available: true,
+                error: 'Соединение с IndexedDB закрыто из-за обновления версии.',
+              });
             });
-          tx.onabort = () =>
-            resolve({
-              ok: false,
-              available: true,
-              error: tx.error?.message ?? 'Транзакция удаления IndexedDB прервана.',
-            });
-        });
-      } catch (err) {
-        return {
+            const finish = (result: RetryMetadataWriteResult) => {
+              if (done) return;
+              done = true;
+              unsubscribe();
+              resolve(result);
+            };
+            const tx = handle.db.transaction(IDB_STORE, 'readwrite');
+            const store = tx.objectStore(IDB_STORE);
+            store.delete(sessionId);
+            tx.oncomplete = () => finish({ ok: true, available: true, error: null });
+            tx.onerror = () =>
+              finish({
+                ok: false,
+                available: true,
+                error: tx.error?.message ?? 'Ошибка удаления Retry-After из IndexedDB.',
+              });
+            tx.onabort = () =>
+              finish({
+                ok: false,
+                available: true,
+                error: tx.error?.message ?? 'Транзакция удаления IndexedDB прервана.',
+              });
+          }),
+        (err) => ({
           ok: false,
           available: true,
           error:
             err instanceof Error && err.message
               ? err.message
               : 'Не удалось удалить Retry-After из IndexedDB.',
-        };
-      } finally {
-        try {
-          db?.close();
-        } catch {
-          // ignore close errors
-        }
-      }
+        }),
+      );
     },
 
     async readDrafts(sessionId: number): Promise<DraftsReadResult> {
@@ -352,72 +488,106 @@ export function createIndexedDbRetryMetadataBackend(): RetryMetadataBackend {
           envelopeSeq: null,
         };
       }
-      let db: IDBDatabase | null = null;
-      try {
-        db = await openRetryDatabase();
-        const database = db;
-        return await new Promise<DraftsReadResult>((resolve) => {
-          const tx = database.transaction(IDB_DRAFTS_STORE, 'readonly');
-          const store = tx.objectStore(IDB_DRAFTS_STORE);
-          const req = store.get(sessionId);
-          req.onsuccess = () => {
-            const raw = req.result as unknown;
-            if (raw === undefined || raw === null) {
-              resolve({
+      return runWithDatabase<DraftsReadResult>(
+        (handle) =>
+          new Promise<DraftsReadResult>((resolve) => {
+            let done = false;
+            const unsubscribe = handle.onVersionChange(() => {
+              finish({
                 available: true,
                 found: false,
-                corrupted: false,
-                error: null,
+                corrupted: true,
+                error: 'Соединение с IndexedDB закрыто из-за обновления версии.',
                 drafts: [],
                 envelopeSeq: null,
               });
-              return;
-            }
-            const r = raw as Partial<PersistedDraftsRecord>;
-            if (
-              !r ||
-              typeof r !== 'object' ||
-              r.version !== 1 ||
-              r.sessionId !== sessionId ||
-              !Array.isArray(r.drafts) ||
-              typeof r.envelopeSeq !== 'number' ||
-              !Number.isInteger(r.envelopeSeq) ||
-              r.envelopeSeq < 0
-            ) {
-              resolve({
+            });
+            const finish = (result: DraftsReadResult) => {
+              if (done) return;
+              done = true;
+              unsubscribe();
+              resolve(result);
+            };
+            const tx = handle.db.transaction(IDB_DRAFTS_STORE, 'readonly');
+            const store = tx.objectStore(IDB_DRAFTS_STORE);
+            const req = store.get(sessionId);
+            req.onsuccess = () => {
+              const raw = req.result as unknown;
+              if (raw === undefined || raw === null) {
+                finish({
+                  available: true,
+                  found: false,
+                  corrupted: false,
+                  error: null,
+                  drafts: [],
+                  envelopeSeq: null,
+                });
+                return;
+              }
+              const r = raw as Partial<PersistedDraftsRecord>;
+              if (
+                !r ||
+                typeof r !== 'object' ||
+                r.version !== 1 ||
+                r.sessionId !== sessionId ||
+                !Array.isArray(r.drafts) ||
+                typeof r.envelopeSeq !== 'number' ||
+                !Number.isInteger(r.envelopeSeq) ||
+                r.envelopeSeq < 0
+              ) {
+                finish({
+                  available: true,
+                  found: true,
+                  corrupted: true,
+                  error: 'Повреждённый формат черновиков тренировки в IndexedDB.',
+                  drafts: [],
+                  envelopeSeq: null,
+                });
+                return;
+              }
+              const valid = r.drafts.filter(isValidPersistedDraft);
+              const corrupted = valid.length !== r.drafts.length;
+              finish({
                 available: true,
                 found: true,
+                corrupted,
+                error: corrupted ? 'Часть черновиков в IndexedDB повреждена.' : null,
+                drafts: valid,
+                envelopeSeq: r.envelopeSeq,
+              });
+            };
+            req.onerror = () => {
+              finish({
+                available: true,
+                found: false,
                 corrupted: true,
-                error: 'Повреждённый формат черновиков тренировки в IndexedDB.',
+                error: req.error?.message ?? 'Ошибка чтения черновиков из IndexedDB.',
                 drafts: [],
                 envelopeSeq: null,
               });
-              return;
-            }
-            const valid = r.drafts.filter(isValidPersistedDraft);
-            const corrupted = valid.length !== r.drafts.length;
-            resolve({
-              available: true,
-              found: true,
-              corrupted,
-              error: corrupted ? 'Часть черновиков в IndexedDB повреждена.' : null,
-              drafts: valid,
-              envelopeSeq: r.envelopeSeq,
-            });
-          };
-          req.onerror = () => {
-            resolve({
-              available: true,
-              found: false,
-              corrupted: true,
-              error: req.error?.message ?? 'Ошибка чтения черновиков из IndexedDB.',
-              drafts: [],
-              envelopeSeq: null,
-            });
-          };
-        });
-      } catch (err) {
-        return {
+            };
+            tx.onerror = () => {
+              finish({
+                available: true,
+                found: false,
+                corrupted: true,
+                error: tx.error?.message ?? 'Ошибка транзакции чтения черновиков из IndexedDB.',
+                drafts: [],
+                envelopeSeq: null,
+              });
+            };
+            tx.onabort = () => {
+              finish({
+                available: true,
+                found: false,
+                corrupted: true,
+                error: tx.error?.message ?? 'Транзакция чтения черновиков IndexedDB прервана.',
+                drafts: [],
+                envelopeSeq: null,
+              });
+            };
+          }),
+        (err) => ({
           available: true,
           found: false,
           corrupted: true,
@@ -427,14 +597,8 @@ export function createIndexedDbRetryMetadataBackend(): RetryMetadataBackend {
               : 'Ошибка доступа к IndexedDB для черновиков.',
           drafts: [],
           envelopeSeq: null,
-        };
-      } finally {
-        try {
-          db?.close();
-        } catch {
-          // ignore close errors
-        }
-      }
+        }),
+      );
     },
 
     async writeDrafts(
@@ -444,88 +608,98 @@ export function createIndexedDbRetryMetadataBackend(): RetryMetadataBackend {
       if (!this.isAvailable()) {
         return { ok: false, available: false, error: 'IndexedDB недоступна.' };
       }
-      let db: IDBDatabase | null = null;
-      try {
-        db = await openRetryDatabase();
-        const database = db;
-        return await new Promise<DraftsWriteResult>((resolve) => {
-          const tx = database.transaction(IDB_DRAFTS_STORE, 'readwrite');
-          const store = tx.objectStore(IDB_DRAFTS_STORE);
-          store.put({ ...record, sessionId });
-          tx.oncomplete = () => resolve({ ok: true, available: true, error: null });
-          tx.onerror = () =>
-            resolve({
-              ok: false,
-              available: true,
-              error: tx.error?.message ?? 'Ошибка записи черновиков в IndexedDB.',
+      return runWithDatabase<DraftsWriteResult>(
+        (handle) =>
+          new Promise<DraftsWriteResult>((resolve) => {
+            let done = false;
+            const unsubscribe = handle.onVersionChange(() => {
+              finish({
+                ok: false,
+                available: true,
+                error: 'Соединение с IndexedDB закрыто из-за обновления версии.',
+              });
             });
-          tx.onabort = () =>
-            resolve({
-              ok: false,
-              available: true,
-              error: tx.error?.message ?? 'Транзакция записи черновиков прервана.',
-            });
-        });
-      } catch (err) {
-        return {
+            const finish = (result: DraftsWriteResult) => {
+              if (done) return;
+              done = true;
+              unsubscribe();
+              resolve(result);
+            };
+            const tx = handle.db.transaction(IDB_DRAFTS_STORE, 'readwrite');
+            const store = tx.objectStore(IDB_DRAFTS_STORE);
+            store.put({ ...record, sessionId });
+            tx.oncomplete = () => finish({ ok: true, available: true, error: null });
+            tx.onerror = () =>
+              finish({
+                ok: false,
+                available: true,
+                error: tx.error?.message ?? 'Ошибка записи черновиков в IndexedDB.',
+              });
+            tx.onabort = () =>
+              finish({
+                ok: false,
+                available: true,
+                error: tx.error?.message ?? 'Транзакция записи черновиков прервана.',
+              });
+          }),
+        (err) => ({
           ok: false,
           available: true,
           error:
             err instanceof Error && err.message
               ? err.message
               : 'Не удалось сохранить черновики в IndexedDB.',
-        };
-      } finally {
-        try {
-          db?.close();
-        } catch {
-          // ignore close errors
-        }
-      }
+        }),
+      );
     },
 
     async removeDrafts(sessionId: number): Promise<DraftsWriteResult> {
       if (!this.isAvailable()) {
         return { ok: true, available: false, error: null };
       }
-      let db: IDBDatabase | null = null;
-      try {
-        db = await openRetryDatabase();
-        const database = db;
-        return await new Promise<DraftsWriteResult>((resolve) => {
-          const tx = database.transaction(IDB_DRAFTS_STORE, 'readwrite');
-          const store = tx.objectStore(IDB_DRAFTS_STORE);
-          store.delete(sessionId);
-          tx.oncomplete = () => resolve({ ok: true, available: true, error: null });
-          tx.onerror = () =>
-            resolve({
-              ok: false,
-              available: true,
-              error: tx.error?.message ?? 'Ошибка удаления черновиков из IndexedDB.',
+      return runWithDatabase<DraftsWriteResult>(
+        (handle) =>
+          new Promise<DraftsWriteResult>((resolve) => {
+            let done = false;
+            const unsubscribe = handle.onVersionChange(() => {
+              finish({
+                ok: false,
+                available: true,
+                error: 'Соединение с IndexedDB закрыто из-за обновления версии.',
+              });
             });
-          tx.onabort = () =>
-            resolve({
-              ok: false,
-              available: true,
-              error: tx.error?.message ?? 'Транзакция удаления черновиков прервана.',
-            });
-        });
-      } catch (err) {
-        return {
+            const finish = (result: DraftsWriteResult) => {
+              if (done) return;
+              done = true;
+              unsubscribe();
+              resolve(result);
+            };
+            const tx = handle.db.transaction(IDB_DRAFTS_STORE, 'readwrite');
+            const store = tx.objectStore(IDB_DRAFTS_STORE);
+            store.delete(sessionId);
+            tx.oncomplete = () => finish({ ok: true, available: true, error: null });
+            tx.onerror = () =>
+              finish({
+                ok: false,
+                available: true,
+                error: tx.error?.message ?? 'Ошибка удаления черновиков из IndexedDB.',
+              });
+            tx.onabort = () =>
+              finish({
+                ok: false,
+                available: true,
+                error: tx.error?.message ?? 'Транзакция удаления черновиков прервана.',
+              });
+          }),
+        (err) => ({
           ok: false,
           available: true,
           error:
             err instanceof Error && err.message
               ? err.message
               : 'Не удалось удалить черновики из IndexedDB.',
-        };
-      } finally {
-        try {
-          db?.close();
-        } catch {
-          // ignore close errors
-        }
-      }
+        }),
+      );
     },
   };
 }

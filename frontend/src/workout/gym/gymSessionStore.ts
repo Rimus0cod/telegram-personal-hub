@@ -63,6 +63,8 @@ export type RetryMetadataHealth =
   | 'transient_io_failed'
   | 'retry_metadata_unrecoverable';
 
+export type CoordinatorCleanupState = 'idle' | 'pending' | 'failed' | 'completed';
+
 export interface FlushResult {
   ok: boolean;
   reason?:
@@ -229,6 +231,21 @@ class SessionSyncCoordinator {
     updatedAt: number;
   } | null = null;
   private idbDraftWriterPromise: Promise<void> | null = null;
+
+  cleanupState: CoordinatorCleanupState = 'idle';
+  cleanupError: string | null = null;
+  pendingCleanupTargets = {
+    localStorage: false,
+    retryMetadata: false,
+    idbDrafts: false,
+  };
+  cleanupErrors: {
+    localStorage?: string;
+    retryMetadata?: string;
+    idbDrafts?: string;
+  } = {};
+  private cleanupStorageRef: StorageLike | null | undefined = undefined;
+  private cleanupInFlightPromise: Promise<boolean> | null = null;
 
   private nextOwnerToken = 0;
   private activeOwnerToken: number | null = null;
@@ -620,7 +637,14 @@ class SessionSyncCoordinator {
   }
 
   scheduleIdbDraftWrite(seq: number, drafts: PersistedSetDraft[]): void {
-    if (!this.hasIdbDraftsBackend()) return;
+    if (
+      this.lifecycleState === 'closed' ||
+      this.cleanupState === 'pending' ||
+      this.cleanupState === 'failed' ||
+      !this.hasIdbDraftsBackend()
+    ) {
+      return;
+    }
     this.pendingIdbDraftWrite = {
       seq,
       drafts: drafts.map((d) => ({
@@ -639,7 +663,11 @@ class SessionSyncCoordinator {
       while (this.pendingIdbDraftWrite !== null) {
         const job = this.pendingIdbDraftWrite;
         this.pendingIdbDraftWrite = null;
-        if (this.lifecycleState === 'closed') {
+        if (
+          this.lifecycleState === 'closed' ||
+          this.cleanupState === 'pending' ||
+          this.cleanupState === 'failed'
+        ) {
           break;
         }
         try {
@@ -689,17 +717,162 @@ class SessionSyncCoordinator {
     }
   }
 
+  hasPendingOrFailedCleanup(): boolean {
+    return (
+      this.cleanupState === 'pending' ||
+      this.cleanupState === 'failed' ||
+      this.pendingCleanupTargets.localStorage ||
+      this.pendingCleanupTargets.retryMetadata ||
+      this.pendingCleanupTargets.idbDrafts
+    );
+  }
+
   canBeEvicted(): boolean {
     return (
       this.lifecycleState === 'closed' &&
       this.activeController === null &&
       this.inFlightBySetId.size === 0 &&
       this.retryMetadataHydrationPromise === null &&
-      this.pendingMetadataOps.size === 0
+      this.pendingMetadataOps.size === 0 &&
+      !this.hasPendingOrFailedCleanup()
     );
   }
 
-  resetForConfirmedClose(): void {
+  private updateCleanupSummary(): boolean {
+    const remainingErrors = Object.values(this.cleanupErrors).filter(
+      (msg): msg is string => Boolean(msg),
+    );
+    if (
+      this.pendingCleanupTargets.localStorage ||
+      this.pendingCleanupTargets.retryMetadata ||
+      this.pendingCleanupTargets.idbDrafts
+    ) {
+      this.cleanupState = 'failed';
+      this.cleanupError =
+        remainingErrors[0] ?? 'Не удалось завершить очистку локальных данных тренировки.';
+      return false;
+    }
+    this.cleanupState = this.lifecycleState === 'closed' ? 'completed' : 'idle';
+    this.cleanupError = null;
+    return true;
+  }
+
+  private runCleanupPass(storage?: StorageLike | null): Promise<boolean> {
+    if (storage !== undefined) {
+      this.cleanupStorageRef = storage;
+    }
+    if (this.cleanupState === 'completed' && !this.hasPendingOrFailedCleanup()) {
+      return Promise.resolve(true);
+    }
+    if (this.cleanupInFlightPromise) {
+      return this.cleanupInFlightPromise;
+    }
+
+    this.cleanupState = 'pending';
+    const promise = (async (): Promise<boolean> => {
+      // Wait for any active IDB draft writer before deleting drafts so an in-flight
+      // write cannot re-create stale drafts after removeDrafts().
+      await this.waitForDraftWrites();
+
+      if (this.pendingCleanupTargets.localStorage) {
+        const targetStorage =
+          this.cleanupStorageRef !== undefined ? this.cleanupStorageRef : getDefaultStorage();
+        const lsRes = clearPersistedQueue(this.sessionId, targetStorage);
+        if (lsRes.ok) {
+          this.pendingCleanupTargets.localStorage = false;
+          delete this.cleanupErrors.localStorage;
+        } else {
+          this.cleanupErrors.localStorage =
+            lsRes.error ?? 'Не удалось очистить localStorage.';
+        }
+      }
+
+      if (this.pendingCleanupTargets.retryMetadata) {
+        if (!this.retryBackend.isAvailable()) {
+          this.cleanupErrors.retryMetadata =
+            this.cleanupErrors.retryMetadata ?? 'IndexedDB недоступна для очистки метаданных.';
+        } else {
+          try {
+            const res = await this.retryBackend.remove(this.sessionId);
+            if (res.ok) {
+              this.pendingCleanupTargets.retryMetadata = false;
+              delete this.cleanupErrors.retryMetadata;
+            } else {
+              this.cleanupErrors.retryMetadata =
+                res.error ?? 'Не удалось удалить метаданные Retry-After из IndexedDB.';
+            }
+          } catch (err) {
+            this.cleanupErrors.retryMetadata =
+              err instanceof Error && err.message
+                ? err.message
+                : 'Не удалось удалить метаданные Retry-After из IndexedDB.';
+          }
+        }
+      }
+
+      if (this.pendingCleanupTargets.idbDrafts) {
+        if (!this.hasIdbDraftsBackend()) {
+          this.cleanupErrors.idbDrafts =
+            this.cleanupErrors.idbDrafts ?? 'IndexedDB недоступна для очистки черновиков.';
+        } else {
+          try {
+            const res = await this.retryBackend.removeDrafts!(this.sessionId);
+            if (res.ok) {
+              this.pendingCleanupTargets.idbDrafts = false;
+              delete this.cleanupErrors.idbDrafts;
+            } else {
+              this.cleanupErrors.idbDrafts =
+                res.error ?? 'Не удалось удалить черновики из IndexedDB.';
+            }
+          } catch (err) {
+            this.cleanupErrors.idbDrafts =
+              err instanceof Error && err.message
+                ? err.message
+                : 'Не удалось удалить черновики из IndexedDB.';
+          }
+        }
+      }
+
+      return this.updateCleanupSummary();
+    })().finally(() => {
+      this.cleanupInFlightPromise = null;
+      maybeEvictCoordinator(this.sessionId);
+    });
+
+    this.cleanupInFlightPromise = this.trackMetadataOp(promise);
+    return this.cleanupInFlightPromise;
+  }
+
+  retryPendingCleanup(storage?: StorageLike | null): Promise<boolean> {
+    if (this.cleanupState === 'idle') {
+      return Promise.resolve(true);
+    }
+    return this.runCleanupPass(storage);
+  }
+
+  resetForConfirmedClose(storage?: StorageLike | null): { ok: boolean; error: string | null } {
+    if (storage !== undefined) {
+      this.cleanupStorageRef = storage;
+    }
+    if (this.cleanupState === 'completed' && !this.hasPendingOrFailedCleanup()) {
+      return { ok: true, error: null };
+    }
+    if (this.cleanupState !== 'idle') {
+      const targetStorage =
+        this.cleanupStorageRef !== undefined ? this.cleanupStorageRef : getDefaultStorage();
+      const lsRes = this.pendingCleanupTargets.localStorage
+        ? clearPersistedQueue(this.sessionId, targetStorage)
+        : { ok: true, error: null };
+      if (lsRes.ok) {
+        this.pendingCleanupTargets.localStorage = false;
+        delete this.cleanupErrors.localStorage;
+      } else {
+        this.cleanupErrors.localStorage = lsRes.error ?? 'Не удалось очистить localStorage.';
+      }
+      void this.runCleanupPass(storage);
+      return lsRes;
+    }
+
     this.retryWriteSeq += 1;
     this.pendingIdbDraftWrite = null;
     this.draftEnvelopeSeq += 1;
@@ -720,12 +893,23 @@ class SessionSyncCoordinator {
     this.sessionInvalidated = false;
     this.confirmedServerSets.clear();
     this.extraEnvelopeFields = {};
-    if (this.retryBackend.isAvailable()) {
-      void this.trackMetadataOp(this.retryBackend.remove(this.sessionId));
+
+    const targetStorage =
+      storage !== undefined ? storage : getDefaultStorage();
+    const lsRes = clearPersistedQueue(this.sessionId, targetStorage);
+    if (!lsRes.ok) {
+      this.pendingCleanupTargets.localStorage = true;
+      this.cleanupErrors.localStorage = lsRes.error ?? 'Не удалось очистить localStorage.';
+    } else {
+      this.pendingCleanupTargets.localStorage = false;
+      delete this.cleanupErrors.localStorage;
     }
-    if (this.hasIdbDraftsBackend()) {
-      void this.trackMetadataOp(this.retryBackend.removeDrafts!(this.sessionId));
-    }
+
+    this.pendingCleanupTargets.retryMetadata = true;
+    this.pendingCleanupTargets.idbDrafts = Boolean(this.retryBackend.removeDrafts);
+
+    void this.runCleanupPass(targetStorage);
+    return lsRes;
   }
 }
 
@@ -2907,8 +3091,7 @@ export class GymSessionController {
     this.lastRetryableMessage = null;
     this.persistenceCorrupted = false;
     this.setErrors = {};
-    this.coordinator.resetForConfirmedClose();
-    const result = clearPersistedQueue(this.sessionId, this.storage);
+    const result = this.coordinator.resetForConfirmedClose(this.storage);
     this.isPersisted = result.ok;
     this.persistenceError = result.error;
     this.emit();
@@ -2956,8 +3139,7 @@ export class GymSessionController {
     this.readyQueue = [];
     this.listeners.clear();
     if (authorizedToClear) {
-      this.coordinator.resetForConfirmedClose();
-      clearPersistedQueue(this.sessionId, this.storage);
+      this.coordinator.resetForConfirmedClose(this.storage);
     }
     maybeEvictCoordinator(this.sessionId);
   }
@@ -2972,6 +3154,14 @@ const sessionControllers = new Map<number, GymSessionController>();
 export function getGymSessionController(
   options: GymSessionControllerOptions,
 ): GymSessionController {
+  const coordinator = sessionCoordinators.get(options.sessionId);
+  if (coordinator && coordinator.hasPendingOrFailedCleanup()) {
+    void coordinator.retryPendingCleanup(options.storage);
+    throw new Error(
+      coordinator.cleanupError ??
+        'Предыдущие локальные данные тренировки ещё не очищены.',
+    );
+  }
   const existing = sessionControllers.get(options.sessionId);
   if (existing && !existing.isDisposed()) {
     existing.configure(options);
@@ -2983,6 +3173,19 @@ export function getGymSessionController(
   const created = new GymSessionController(options);
   sessionControllers.set(options.sessionId, created);
   return created;
+}
+
+export async function retrySessionCleanup(
+  sessionId: number,
+  storage?: StorageLike | null,
+): Promise<boolean> {
+  const coordinator = sessionCoordinators.get(sessionId);
+  if (!coordinator || !coordinator.hasPendingOrFailedCleanup()) {
+    return true;
+  }
+  const ok = await coordinator.retryPendingCleanup(storage);
+  maybeEvictCoordinator(sessionId);
+  return ok && !coordinator.hasPendingOrFailedCleanup();
 }
 
 export function getExistingGymSessionController(
@@ -3012,8 +3215,11 @@ export function disposeGymSessionController(
       coordinator.lifecycleState === 'closed' ||
       !coordinator.isMutationBlocked()
     ) {
-      coordinator?.resetForConfirmedClose();
-      clearPersistedQueue(sessionId);
+      if (coordinator) {
+        coordinator.resetForConfirmedClose();
+      } else {
+        clearPersistedQueue(sessionId);
+      }
     }
     maybeEvictCoordinator(sessionId);
   }
@@ -3080,8 +3286,9 @@ export function confirmSessionClosed(
   const existing = sessionControllers.get(sessionId);
   if (existing) {
     existing.dispose({ clearStorage: true, forceClearStorage: true });
+  } else if (coordinator) {
+    coordinator.resetForConfirmedClose(storage);
   } else {
-    coordinator?.resetForConfirmedClose();
     clearPersistedQueue(sessionId, storage);
   }
   maybeEvictCoordinator(sessionId);
@@ -3163,6 +3370,19 @@ export async function flushSessionBeforeFinish(
     retryBackend !== undefined
       ? getOrCreateCoordinator(sessionId, retryBackend)
       : sessionCoordinators.get(sessionId);
+  if (coordinator && coordinator.hasPendingOrFailedCleanup()) {
+    const cleaned = await coordinator.retryPendingCleanup(storage);
+    maybeEvictCoordinator(sessionId);
+    if (!cleaned || coordinator.hasPendingOrFailedCleanup()) {
+      return {
+        ok: false,
+        reason: 'persistence_corrupted',
+        errorMessage:
+          coordinator.cleanupError ??
+          'Не удалось очистить предыдущие локальные данные тренировки.',
+      };
+    }
+  }
   if (coordinator) {
     await coordinator.waitForAllInFlight();
     if (!coordinator.retryMetadataHydrated) {
@@ -3354,6 +3574,30 @@ export function hasSessionCoordinatorForTests(sessionId: number): boolean {
 
 export function getSessionCoordinatorCountForTests(): number {
   return sessionCoordinators.size;
+}
+
+export function getSessionCleanupStateForTests(sessionId: number): {
+  cleanupState: CoordinatorCleanupState | null;
+  cleanupError: string | null;
+  pendingCleanupTargets: {
+    localStorage: boolean;
+    retryMetadata: boolean;
+    idbDrafts: boolean;
+  } | null;
+} {
+  const coordinator = sessionCoordinators.get(sessionId);
+  if (!coordinator) {
+    return {
+      cleanupState: null,
+      cleanupError: null,
+      pendingCleanupTargets: null,
+    };
+  }
+  return {
+    cleanupState: coordinator.cleanupState,
+    cleanupError: coordinator.cleanupError,
+    pendingCleanupTargets: { ...coordinator.pendingCleanupTargets },
+  };
 }
 
 export function resetGymSessionControllersForTests(): void {

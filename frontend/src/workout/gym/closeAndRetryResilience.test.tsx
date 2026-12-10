@@ -19,10 +19,12 @@ import {
   confirmSessionClosed,
   flushSessionBeforeFinish,
   getGymSessionController,
+  getSessionCleanupStateForTests,
   getSessionCoordinatorCountForTests,
   hasSessionCoordinatorForTests,
   markSessionCloseSubmitting,
   resetGymSessionControllersForTests,
+  retrySessionCleanup,
 } from './gymSessionStore';
 import {
   setDefaultRetryMetadataBackendForTests,
@@ -2610,5 +2612,472 @@ describe('Workout 1.0.3b.4.2f.5 — F-02-1 Fail-Closed Unavailable Storage', () 
       expect(c.getSnapshot().retryMetadataHealth).toBe('healthy');
       expect(calls).toBe(1);
     }
+  });
+});
+
+describe('Workout 1.0.3b.4.2f.6 — F-04 Cleanup Integrity & Eviction Blocking', () => {
+  const originalFetch = globalThis.fetch;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-10T12:00:00.000Z'));
+    setTelegramInitData();
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    window.localStorage.clear();
+    resetGymSessionControllersForTests();
+  });
+
+  afterEach(() => {
+    cleanup();
+    resetGymSessionControllersForTests();
+    globalThis.fetch = originalFetch;
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('F-04: failed remove() or removeDrafts() blocks coordinator eviction and blocks creating a new controller until retrySessionCleanup succeeds', async () => {
+    const queryClient = new QueryClient();
+    const session = makeSession({ id: 50 });
+    const storage = createMemoryStorage();
+
+    let failRemoveRetry = true;
+    let failRemoveDrafts = true;
+    let removeRetryCalls = 0;
+    let removeDraftsCalls = 0;
+
+    const idbRecords = new Map<number, PersistedRetryMetadata>([
+      [
+        50,
+        {
+          version: 1,
+          sessionId: 50,
+          rateLimitUntilMs: Date.now() + 10_000,
+          rateLimitMessage: 'Old limit',
+          rateLimitOverflowError: null,
+          updatedAt: Date.now(),
+          writeSeq: 1,
+        },
+      ],
+    ]);
+    const draftRecords = new Map<number, PersistedDraftsRecord>([
+      [
+        50,
+        {
+          version: 1,
+          sessionId: 50,
+          envelopeSeq: 1,
+          updatedAt: Date.now(),
+          drafts: [
+            {
+              setId: 101,
+              fields: {
+                actual_weight: 77,
+                actual_reps: 8,
+                actual_rir: null,
+                actual_rpe: null,
+                notes: null,
+              },
+              desiredCompleted: false,
+            },
+          ],
+        },
+      ],
+    ]);
+
+    const flakyCleanupIdb: RetryMetadataBackend = {
+      isAvailable: () => true,
+      async read(sessionId) {
+        const rec = idbRecords.get(sessionId) ?? null;
+        return {
+          kind: rec ? 'valid_deadline' : 'absent',
+          available: true,
+          found: rec !== null,
+          corrupted: false,
+          error: null,
+          metadata: rec ? { ...rec } : null,
+        };
+      },
+      async write(sessionId, record) {
+        idbRecords.set(sessionId, { ...record });
+        return { ok: true, available: true, error: null };
+      },
+      async remove(sessionId) {
+        removeRetryCalls += 1;
+        if (failRemoveRetry) {
+          return { ok: false, available: true, error: 'remove retry failed' };
+        }
+        idbRecords.delete(sessionId);
+        return { ok: true, available: true, error: null };
+      },
+      async readDrafts(sessionId) {
+        const rec = draftRecords.get(sessionId) ?? null;
+        return {
+          available: true,
+          found: rec !== null,
+          corrupted: false,
+          error: null,
+          drafts: rec ? rec.drafts : [],
+          envelopeSeq: rec ? rec.envelopeSeq : null,
+        };
+      },
+      async writeDrafts(sessionId, record) {
+        draftRecords.set(sessionId, { ...record });
+        return { ok: true, available: true, error: null };
+      },
+      async removeDrafts(sessionId) {
+        removeDraftsCalls += 1;
+        if (failRemoveDrafts) {
+          return { ok: false, available: true, error: 'remove drafts failed' };
+        }
+        draftRecords.delete(sessionId);
+        return { ok: true, available: true, error: null };
+      },
+    };
+
+    const c = getGymSessionController({
+      sessionId: 50,
+      queryClient,
+      storage,
+      retryBackend: flakyCleanupIdb,
+    });
+    c.syncServerSession(session);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    confirmSessionClosed(50, storage);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Both IDB targets failed -> coordinator MUST NOT be evicted!
+    expect(hasSessionCoordinatorForTests(50)).toBe(true);
+    expect(getSessionCleanupStateForTests(50).cleanupState).toBe('failed');
+    expect(getSessionCleanupStateForTests(50).pendingCleanupTargets).toEqual({
+      localStorage: false,
+      retryMetadata: true,
+      idbDrafts: true,
+    });
+
+    // Creating a new controller for the same sessionId MUST be blocked
+    expect(() =>
+      getGymSessionController({
+        sessionId: 50,
+        queryClient,
+        storage,
+        retryBackend: flakyCleanupIdb,
+      }),
+    ).toThrow();
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // Partial recovery: remove() succeeds, removeDrafts() still fails -> MUST NOT clear failure or evict!
+    failRemoveRetry = false;
+    expect(await retrySessionCleanup(50, storage)).toBe(false);
+    expect(hasSessionCoordinatorForTests(50)).toBe(true);
+    expect(getSessionCleanupStateForTests(50).cleanupState).toBe('failed');
+    expect(getSessionCleanupStateForTests(50).cleanupError).toContain('remove drafts failed');
+    expect(getSessionCleanupStateForTests(50).pendingCleanupTargets).toEqual({
+      localStorage: false,
+      retryMetadata: false,
+      idbDrafts: true,
+    });
+    expect(() =>
+      getGymSessionController({
+        sessionId: 50,
+        queryClient,
+        storage,
+        retryBackend: flakyCleanupIdb,
+      }),
+    ).toThrow();
+
+    // Full recovery: removeDrafts() succeeds -> coordinator is evicted, and new controller sees ZERO old data!
+    failRemoveDrafts = false;
+    const retryCallsBefore = removeRetryCalls;
+    expect(await retrySessionCleanup(50, storage)).toBe(true);
+    // Already-cleaned retryMetadata target is NOT deleted redundantly
+    expect(removeRetryCalls).toBe(retryCallsBefore);
+    expect(removeDraftsCalls).toBeGreaterThanOrEqual(2);
+    expect(hasSessionCoordinatorForTests(50)).toBe(false);
+
+    const fresh = getGymSessionController({
+      sessionId: 50,
+      queryClient,
+      storage,
+      retryBackend: flakyCleanupIdb,
+    });
+    fresh.syncServerSession(session);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(fresh.getSnapshot().pendingCount).toBe(0);
+    expect(fresh.getSnapshot().isRateLimited).toBe(false);
+  });
+
+  it('F-04: localStorage removeItem failure blocks eviction and controller reuse until retrySessionCleanup succeeds', async () => {
+    const queryClient = new QueryClient();
+    const session = makeSession({ id: 50 });
+    const rawMap = new Map<string, string>();
+    let failRemoveItem = true;
+    const flakyStorage: StorageLike = {
+      get length() {
+        return rawMap.size;
+      },
+      key: (i) => Array.from(rawMap.keys())[i] ?? null,
+      getItem: (k) => rawMap.get(k) ?? null,
+      setItem: (k, v) => {
+        rawMap.set(k, v);
+      },
+      removeItem: (k) => {
+        if (failRemoveItem) throw new Error('LS removeItem failed');
+        rawMap.delete(k);
+      },
+    };
+
+    const c = getGymSessionController({
+      sessionId: 50,
+      queryClient,
+      storage: flakyStorage,
+    });
+    c.syncServerSession(session);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    c.updateSetFields(101, { actual_weight: 85 });
+
+    confirmSessionClosed(50, flakyStorage);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(hasSessionCoordinatorForTests(50)).toBe(true);
+    expect(getSessionCleanupStateForTests(50).cleanupState).toBe('failed');
+    expect(getSessionCleanupStateForTests(50).pendingCleanupTargets?.localStorage).toBe(true);
+    expect(() =>
+      getGymSessionController({ sessionId: 50, queryClient, storage: flakyStorage }),
+    ).toThrow();
+
+    failRemoveItem = false;
+    expect(await retrySessionCleanup(50, flakyStorage)).toBe(true);
+    expect(hasSessionCoordinatorForTests(50)).toBe(false);
+    expect(rawMap.size).toBe(0);
+  });
+
+  it('F-04: waits for active IDB draft writer before removeDrafts() and prevents new draft writers after cleanup starts', async () => {
+    const queryClient = new QueryClient();
+    const session = makeSession({ id: 50 });
+    const storage = createMemoryStorage();
+
+    let resolveWrite!: (res: { ok: boolean; available: boolean; error: string | null }) => void;
+    const events: string[] = [];
+    const orderedIdb: RetryMetadataBackend = {
+      isAvailable: () => true,
+      async read() {
+        return {
+          kind: 'absent',
+          available: true,
+          found: false,
+          corrupted: false,
+          error: null,
+          metadata: null,
+        };
+      },
+      async write() {
+        return { ok: true, available: true, error: null };
+      },
+      async remove() {
+        events.push('removeRetry');
+        return { ok: true, available: true, error: null };
+      },
+      async readDrafts() {
+        return {
+          available: true,
+          found: false,
+          corrupted: false,
+          error: null,
+          drafts: [],
+          envelopeSeq: null,
+        };
+      },
+      writeDrafts() {
+        events.push('writeDrafts:start');
+        return new Promise((resolve) => {
+          resolveWrite = (res) => {
+            events.push('writeDrafts:end');
+            resolve(res);
+          };
+        });
+      },
+      async removeDrafts() {
+        events.push('removeDrafts');
+        return { ok: true, available: true, error: null };
+      },
+    };
+
+    const c = getGymSessionController({
+      sessionId: 50,
+      queryClient,
+      storage,
+      retryBackend: orderedIdb,
+    });
+    c.syncServerSession(session);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Trigger an active writeDrafts()
+    c.updateSetFields(101, { actual_weight: 92 });
+    expect(events).toEqual(['writeDrafts:start']);
+
+    // Close session while writeDrafts() is in-flight
+    confirmSessionClosed(50, storage);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // removeDrafts() MUST NOT have run yet!
+    expect(events).toEqual(['writeDrafts:start']);
+    expect(hasSessionCoordinatorForTests(50)).toBe(true);
+
+    // Finish writeDrafts() -> now removeDrafts() runs AFTER writeDrafts:end, then coordinator evicts
+    resolveWrite({ ok: true, available: true, error: null });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(events).toEqual([
+      'writeDrafts:start',
+      'writeDrafts:end',
+      'removeRetry',
+      'removeDrafts',
+    ]);
+    expect(hasSessionCoordinatorForTests(50)).toBe(false);
+  });
+
+  it('F-04-1: unavailable IndexedDB + null localStorage keeps cleanup pending/failed, blocks eviction and controller reuse until recovered', async () => {
+    const queryClient = new QueryClient();
+    const session = makeSession({ id: 50 });
+
+    let idbAvailable = false;
+    let removeRetryCalls = 0;
+    let removeDraftsCalls = 0;
+    const recoveringIdb: RetryMetadataBackend = {
+      isAvailable: () => idbAvailable,
+      async read() {
+        if (!idbAvailable) {
+          return {
+            kind: 'unavailable',
+            available: false,
+            found: false,
+            corrupted: false,
+            error: 'IDB unavailable',
+            metadata: null,
+          };
+        }
+        return {
+          kind: 'absent',
+          available: true,
+          found: false,
+          corrupted: false,
+          error: null,
+          metadata: null,
+        };
+      },
+      async write() {
+        return { ok: idbAvailable, available: idbAvailable, error: null };
+      },
+      async remove() {
+        removeRetryCalls += 1;
+        return { ok: idbAvailable, available: idbAvailable, error: null };
+      },
+      async readDrafts() {
+        return {
+          available: idbAvailable,
+          found: false,
+          corrupted: false,
+          error: null,
+          drafts: [],
+          envelopeSeq: null,
+        };
+      },
+      async writeDrafts() {
+        return { ok: idbAvailable, available: idbAvailable, error: null };
+      },
+      async removeDrafts() {
+        removeDraftsCalls += 1;
+        return { ok: idbAvailable, available: idbAvailable, error: null };
+      },
+    };
+
+    const c = getGymSessionController({
+      sessionId: 50,
+      queryClient,
+      storage: null,
+      retryBackend: recoveringIdb,
+    });
+    c.syncServerSession(session);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    confirmSessionClosed(50, null);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Unavailable storages MUST NOT be treated as completed cleanup!
+    expect(hasSessionCoordinatorForTests(50)).toBe(true);
+    expect(getSessionCleanupStateForTests(50).cleanupState).toBe('failed');
+    expect(getSessionCleanupStateForTests(50).pendingCleanupTargets).toEqual({
+      localStorage: true,
+      retryMetadata: true,
+      idbDrafts: true,
+    });
+    expect(() =>
+      getGymSessionController({
+        sessionId: 50,
+        queryClient,
+        storage: null,
+        retryBackend: recoveringIdb,
+      }),
+    ).toThrow();
+
+    // Even if localStorage recovers while IDB is still unavailable, cleanup stays failed
+    const recoveredStorage = createMemoryStorage();
+    expect(await retrySessionCleanup(50, recoveredStorage)).toBe(false);
+    expect(hasSessionCoordinatorForTests(50)).toBe(true);
+    expect(getSessionCleanupStateForTests(50).pendingCleanupTargets).toEqual({
+      localStorage: false,
+      retryMetadata: true,
+      idbDrafts: true,
+    });
+
+    // Once IndexedDB also recovers -> retrySessionCleanup completes and evicts coordinator
+    idbAvailable = true;
+    expect(await retrySessionCleanup(50, recoveredStorage)).toBe(true);
+    expect(removeRetryCalls).toBe(1);
+    expect(removeDraftsCalls).toBe(1);
+    expect(hasSessionCoordinatorForTests(50)).toBe(false);
+
+    const fresh = getGymSessionController({
+      sessionId: 50,
+      queryClient,
+      storage: recoveredStorage,
+      retryBackend: recoveringIdb,
+    });
+    expect(fresh.getSnapshot().pendingCount).toBe(0);
   });
 });

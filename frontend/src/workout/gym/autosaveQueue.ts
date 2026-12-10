@@ -725,7 +725,12 @@ export function clearPersistedQueue(
   sessionId: number,
   storage: StorageLike | null = getDefaultStorage(),
 ): PersistQueueResult {
-  if (!storage) return { ok: true, error: null };
+  if (!storage) {
+    return {
+      ok: false,
+      error: 'Локальное хранилище localStorage недоступно для очистки.',
+    };
+  }
   try {
     storage.removeItem(gymQueueStorageKey(sessionId));
     return { ok: true, error: null };
