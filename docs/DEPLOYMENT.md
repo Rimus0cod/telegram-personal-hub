@@ -11,6 +11,9 @@ The application runs as three services plus PostgreSQL and Redis:
 - `bot` (aiogram, non-root UID 10001);
 - `frontend` (Nginx, upstream image master process root, workers `nginx`);
 - `db` (PostgreSQL 16) and `redis` (Redis 7, no external port).
+- optional `cloudflared` connector (profile `tunnel`) for publishing the frontend through a remotely-managed Cloudflare Tunnel.
+
+For Cloudflare Tunnel, create the remotely-managed tunnel and published application route in the Cloudflare dashboard. Route the public hostname to `http://frontend:80` on the Compose network, set `CLOUDFLARE_TUNNEL_TOKEN` and the matching public HTTPS `WEBAPP_URL` in the deployment environment, and start with `docker compose --profile tunnel up -d`. Keep the tunnel token secret. This configuration does not create or change the Cloudflare account route itself.
 
 Images are named `<COMPOSE_PROJECT_NAME>-backend`, `-bot` and `-frontend`, and
 `COMPOSE_PROJECT_NAME` also sets the Compose project name, container names and

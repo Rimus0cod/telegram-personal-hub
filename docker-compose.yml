@@ -102,16 +102,16 @@ services:
     ports: ["${PORT:-8080}:80"]
     depends_on:
       backend: {condition: service_healthy}
-  ngrok:
-    image: ngrok/ngrok:latest@sha256:ff3b5c3674432d14a786349908b7bdf28ee56c25662637afcbe7180d471993ef
+  cloudflared:
+    image: cloudflare/cloudflared:2026.12.0@sha256:cfe98613e211b393c5dd7dfd7adc4d302a16d87d7601b5f193edf343cc1e0254
     profiles: ["tunnel"]
     restart: unless-stopped
     mem_limit: 128m
     cpus: "0.25"
     logging: *default-logging
     environment:
-      NGROK_AUTHTOKEN: ${NGROK_AUTHTOKEN:-}
-    command: ["http", "frontend:80", "--url=${WEBAPP_URL:?WEBAPP_URL must be set}"]
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
+    command: ["tunnel", "--no-autoupdate", "run"]
     depends_on: [frontend]
 volumes:
   postgres_data:

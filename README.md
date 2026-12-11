@@ -145,7 +145,7 @@ The aiogram bot provides `/start` and `/help` and opens the Mini App. It intenti
 | `frontend/src/csv.ts` | CSV generation for nutrition export. |
 | `frontend/nginx.conf` | Same-origin production proxy from the frontend to the API. |
 | `bot/main.py`, `bot/config.py` | aiogram bot commands and Mini App URL configuration. |
-| `docker-compose.yml` | PostgreSQL, Redis, one-shot migration, backend, bot, frontend, and optional ngrok tunnel. |
+| `docker-compose.yml` | PostgreSQL, Redis, one-shot migration, backend, bot, frontend, and optional Cloudflare Tunnel connector. |
 | `docs/` | Architecture, API, deployment, migration, and backup/restore documentation. |
 | `scripts/` | PostgreSQL backup and restore verification scripts. |
 
@@ -172,7 +172,13 @@ The aiogram bot provides `/start` and `/help` and opens the Mini App. It intenti
 
    The one-shot `migrate` service applies Alembic before the backend starts. If migration fails, the backend is not started.
 
-3. Open `http://localhost:8080` for a preview, or configure an HTTPS reverse proxy and set that public URL in BotFather.
+3. Open `http://localhost:8080` for a preview. To expose the Mini App with Cloudflare Tunnel, create a remotely-managed tunnel in Cloudflare, add a published application route from your public hostname to `http://frontend:80`, set `CLOUDFLARE_TUNNEL_TOKEN` and the matching `https://...` hostname as `WEBAPP_URL` in `.env`, then start the stack with:
+
+   ```bash
+   docker compose --profile tunnel up --build -d
+   ```
+
+   Set the same public URL as the bot's Mini App URL in BotFather. The tunnel token is a secret; keep it only in the deployment environment or ignored `.env` file. Cloudflare Tunnel makes an outbound connection from `cloudflared` to Cloudflare; the public hostname route is configured in the Cloudflare dashboard.
 4. Send `/start` to the bot and open the Mini App.
 
 Set `COMPOSE_PROJECT_NAME` explicitly for each environment so image, container, and volume names are predictable. If it is omitted, Compose derives a name from the directory, which is not a safe way to manage production.

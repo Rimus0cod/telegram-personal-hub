@@ -28,7 +28,7 @@ npm run build       # tsc -b && vite build
 
 # repository root
 docker compose up --build
-docker compose --profile tunnel up -d ngrok
+docker compose --profile tunnel up -d cloudflared
 ```
 
 `npm run build` and `npm test` are the configured frontend verification commands; there is no frontend lint script. The backend pytest suite covers auth, migrations, API isolation/CRUD, Focus and rate limiting; PostgreSQL and Redis integration tests run only when their environment variables point at disposable test services.
