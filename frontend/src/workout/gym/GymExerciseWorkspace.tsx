@@ -1,8 +1,10 @@
 import { History, Plus, RefreshCw } from 'lucide-react';
 import { useI18n } from '../../i18n-provider';
+import { hasCanonicalSystemExerciseName, localizeExerciseName } from '../exerciseI18n';
 import { formatReps, formatRir, formatRpe, formatWeight } from '../format';
 import { SESSION_EXERCISE_STATUS_LABELS, labelFor } from '../labels';
 import type { SessionExercise, SessionExercisePreviousResult } from '../types';
+import { useSystemExerciseIds } from '../useSystemExerciseIds';
 import type {
   SetActualFields,
   SetConflictRecord,
@@ -36,6 +38,7 @@ function findPreviousResultForExercise(
 export interface GymExerciseWorkspaceProps {
   sessionId: number;
   exercise: SessionExercise;
+  systemExerciseIds?: ReadonlySet<number>;
   syncStatus: GymSyncStatus;
   isClosing: boolean;
   isRateLimited?: boolean;
@@ -61,6 +64,7 @@ export interface GymExerciseWorkspaceProps {
 export default function GymExerciseWorkspace({
   sessionId,
   exercise,
+  systemExerciseIds,
   syncStatus,
   isClosing,
   isRateLimited = false,
@@ -82,7 +86,13 @@ export default function GymExerciseWorkspace({
   onReconcileDeleteSet,
   onDismissDeleteSetError,
 }: GymExerciseWorkspaceProps) {
-  const { t, formatDate, formatNumber } = useI18n();
+  const { t, language, formatDate, formatNumber } = useI18n();
+  const fallbackSystemIds = useSystemExerciseIds(
+    systemExerciseIds === undefined &&
+      exercise.source_exercise_id !== null &&
+      hasCanonicalSystemExerciseName(exercise.exercise_name),
+  );
+  const resolvedSystemIds = systemExerciseIds ?? fallbackSystemIds;
   const previousQuery = useSessionPreviousResults(sessionId);
 
   const sortedSets = [...exercise.sets].sort(
@@ -97,11 +107,18 @@ export default function GymExerciseWorkspace({
     ? findPreviousResultForExercise(exercise, previousQuery.data.items)
     : null;
 
+  const displayExerciseName = localizeExerciseName(
+    exercise.exercise_name,
+    language,
+    exercise.source_exercise_id !== null &&
+      resolvedSystemIds.has(exercise.source_exercise_id),
+  );
+
   return (
-    <section className="gym-workspace" aria-label={exercise.exercise_name}>
+    <section className="gym-workspace" aria-label={displayExerciseName}>
       <article className="workout-card">
         <div className="workout-card-top">
-          <h3>{exercise.exercise_name}</h3>
+          <h3>{displayExerciseName}</h3>
           <span className="workout-badge">
             {labelFor(SESSION_EXERCISE_STATUS_LABELS, exercise.status, t)}
           </span>

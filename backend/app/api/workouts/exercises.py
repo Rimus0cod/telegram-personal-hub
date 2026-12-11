@@ -2,7 +2,7 @@
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import Field, field_validator
-from sqlalchemy import func, or_
+from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session, selectinload
 
 from app.database import get_db
@@ -31,6 +31,7 @@ from .schemas import (
     MuscleGroupOut,
     PreviousExerciseResultOut,
 )
+from .exercise_i18n import match_equipment_keys, match_system_exercise_names
 from .sessions import empty_previous_result, get_previous_results_for_exercises
 
 router = APIRouter()
@@ -121,17 +122,26 @@ def list_exercises(
 
     if search and search.strip():
         pattern = _like(search)
-        query = query.filter(
-            or_(
-                func.lower(Exercise.name).like(pattern, escape="\\"),
-                func.lower(func.coalesce(Exercise.description, "")).like(
-                    pattern, escape="\\"
-                ),
-                func.lower(func.coalesce(Exercise.equipment, "")).like(
-                    pattern, escape="\\"
-                ),
+        conditions = [
+            func.lower(Exercise.name).like(pattern, escape="\\"),
+            func.lower(func.coalesce(Exercise.description, "")).like(
+                pattern, escape="\\"
+            ),
+            func.lower(func.coalesce(Exercise.equipment, "")).like(
+                pattern, escape="\\"
+            ),
+        ]
+        matched_names = match_system_exercise_names(search)
+        if matched_names:
+            conditions.append(
+                and_(Exercise.is_system.is_(True), Exercise.name.in_(matched_names))
             )
-        )
+        matched_equipment = match_equipment_keys(search)
+        if matched_equipment:
+            conditions.append(
+                func.lower(func.coalesce(Exercise.equipment, "")).in_(matched_equipment)
+            )
+        query = query.filter(or_(*conditions))
     if equipment and equipment.strip():
         query = query.filter(
             func.lower(func.coalesce(Exercise.equipment, ""))

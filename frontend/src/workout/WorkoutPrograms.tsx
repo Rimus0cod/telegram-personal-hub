@@ -6,6 +6,7 @@ import {
   CalendarDays,
   CheckCircle2,
   ChevronRight,
+  Download,
   Info,
   Layers,
   Pencil,
@@ -60,10 +61,12 @@ import {
   WEEK_TYPE_LABELS,
   labelFor,
 } from './labels';
+import { localizeExerciseName } from './exerciseI18n';
 import {
   AddPlannedSetForm,
   DeleteIconButton,
   PlannedExercisePicker,
+  TemplateImportPicker,
 } from './PlannedSetEditor';
 import {
   AddWeekButton,
@@ -79,6 +82,7 @@ import {
   workoutKeys,
 } from './queryKeys';
 import { calendarDateToLocalMidday, resolveProgramScheduleState } from './schedule-utils';
+import { useSystemExerciseIds } from './useSystemExerciseIds';
 import type {
   AddTemplateSetInput,
   CreateProgramInput,
@@ -89,7 +93,9 @@ import type {
   SaveScheduleEntryInput,
   ScheduleSet,
   SessionDetail,
+  SetType,
   TemplateSet,
+  TemplateSummary,
 } from './types';
 import type { StartWorkoutController } from './useStartWorkoutSession';
 
@@ -103,6 +109,59 @@ export interface WorkoutProgramsProps {
 type ProgramsMode = 'programs' | 'templates';
 
 const PAGE_LIMIT = 20;
+const TEMPLATE_IMPORT_STORAGE_PREFIX = 'tph.workout.templateImport.v1.';
+
+type ImportBaselineReadResult =
+  | { kind: 'absent' }
+  | { kind: 'valid'; baselineIds: number[] }
+  | { kind: 'corrupted' }
+  | { kind: 'unavailable' };
+
+function loadImportBaseline(key: string): ImportBaselineReadResult {
+  let raw: string | null;
+  try {
+    if (!globalThis.localStorage) {
+      return { kind: 'unavailable' };
+    }
+    raw = globalThis.localStorage.getItem(`${TEMPLATE_IMPORT_STORAGE_PREFIX}${key}`);
+  } catch {
+    return { kind: 'unavailable' };
+  }
+  if (raw === null) {
+    return { kind: 'absent' };
+  }
+  try {
+    const parsed = JSON.parse(raw);
+    if (
+      Array.isArray(parsed) &&
+      parsed.every((item) => typeof item === 'number' && Number.isInteger(item))
+    ) {
+      return { kind: 'valid', baselineIds: parsed };
+    }
+    return { kind: 'corrupted' };
+  } catch {
+    return { kind: 'corrupted' };
+  }
+}
+
+function saveImportBaseline(key: string, baselineIds: number[]): boolean {
+  try {
+    const storageKey = `${TEMPLATE_IMPORT_STORAGE_PREFIX}${key}`;
+    const serialized = JSON.stringify(baselineIds);
+    globalThis.localStorage?.setItem(storageKey, serialized);
+    return globalThis.localStorage?.getItem(storageKey) === serialized;
+  } catch {
+    return false;
+  }
+}
+
+function clearImportBaseline(key: string): void {
+  try {
+    globalThis.localStorage?.removeItem(`${TEMPLATE_IMPORT_STORAGE_PREFIX}${key}`);
+  } catch {
+    // Best-effort cleanup.
+  }
+}
 
 function deduplicateById<T extends { id: number }>(items: T[]): T[] {
   const seen = new Set<number>();
@@ -171,8 +230,9 @@ export default function WorkoutPrograms({
   startWorkout,
   onOpenActiveSession,
 }: WorkoutProgramsProps) {
-  const { t, formatDate, formatNumber } = useI18n();
+  const { t, language, formatDate, formatNumber } = useI18n();
   const queryClient = useQueryClient();
+  const systemExerciseIds = useSystemExerciseIds(Boolean(initData));
   const [mode, setMode] = useState<ProgramsMode>('programs');
   const [statusFilter, setStatusFilter] = useState<ProgramStatusFilter>('all');
   const [selectedProgramId, setSelectedProgramId] = useState<number | null>(null);
@@ -184,6 +244,7 @@ export default function WorkoutPrograms({
   const [weekFormMode, setWeekFormMode] = useState<'create' | 'edit' | null>(null);
   const [scheduleEditorOpen, setScheduleEditorOpen] = useState(false);
   const [schedulePickerOpen, setSchedulePickerOpen] = useState(false);
+  const [scheduleImportOpen, setScheduleImportOpen] = useState(false);
   const [templateFormMode, setTemplateFormMode] = useState<'create' | 'edit' | null>(null);
   const [templatePickerOpen, setTemplatePickerOpen] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -288,6 +349,7 @@ export default function WorkoutPrograms({
     setWeekFormMode(null);
     setScheduleEditorOpen(false);
     setSchedulePickerOpen(false);
+    setScheduleImportOpen(false);
     setTemplateFormMode(null);
     setTemplatePickerOpen(false);
     setActionError(null);
@@ -474,6 +536,110 @@ export default function WorkoutPrograms({
       rest_seconds: restSeconds,
     });
     await invalidateWorkoutPrograms(queryClient);
+  }
+
+  async function handleImportTemplateToScheduleEntry(template: TemplateSummary) {
+    if (selectedProgramId === null || !currentWeek || selectedEntryId === null) return;
+    const key = `${selectedProgramId}:${currentWeek.id}:${selectedEntryId}:${template.id}`;
+
+    const [detail, currentEntry] = await Promise.all([
+      getTemplateDetail(template.id),
+      getScheduleEntryDetail(selectedProgramId, currentWeek.id, selectedEntryId),
+    ]);
+
+    const baselineRead = loadImportBaseline(key);
+    if (baselineRead.kind === 'corrupted') {
+      const corruptedErr = new Error(
+        t('Повреждено сохранённое состояние импорта. Проверьте уже добавленные упражнения в этом дне перед повтором.'),
+      );
+      corruptedErr.name = 'ImportPersistenceError';
+      throw corruptedErr;
+    }
+    if (baselineRead.kind === 'unavailable') {
+      const storageErr = new Error(
+        t('Не удалось сохранить состояние импорта. Освободите место в хранилище и попробуйте снова.'),
+      );
+      storageErr.name = 'ImportPersistenceError';
+      throw storageErr;
+    }
+
+    const baselineIds =
+      baselineRead.kind === 'valid'
+        ? baselineRead.baselineIds
+        : currentEntry.exercises.map((item) => item.id);
+    if (baselineRead.kind === 'absent' && !saveImportBaseline(key, baselineIds)) {
+      const storageErr = new Error(
+        t('Не удалось сохранить состояние импорта. Освободите место в хранилище и попробуйте снова.'),
+      );
+      storageErr.name = 'ImportPersistenceError';
+      throw storageErr;
+    }
+    const baselineSet = new Set(baselineIds);
+    const addedSinceBaseline = currentEntry.exercises
+      .filter((item) => !baselineSet.has(item.id))
+      .sort((a, b) => a.sort_order - b.sort_order || a.id - b.id);
+
+    const orderedExercises = [...detail.exercises].sort(
+      (a, b) => a.sort_order - b.sort_order || a.id - b.id,
+    );
+
+    let mutated = false;
+    try {
+      for (const [index, tplExercise] of orderedExercises.entries()) {
+        const candidate = addedSinceBaseline[index];
+        const existingExercise =
+          candidate && candidate.source_exercise_id === tplExercise.exercise_id
+            ? candidate
+            : undefined;
+
+        const targetExerciseId = existingExercise
+          ? existingExercise.id
+          : (
+              await addScheduleExercise(
+                selectedProgramId,
+                currentWeek.id,
+                selectedEntryId,
+                {
+                  exercise_id: tplExercise.exercise_id,
+                  notes: tplExercise.notes,
+                  rest_seconds: tplExercise.rest_seconds,
+                },
+              )
+            ).id;
+
+        if (!existingExercise) {
+          mutated = true;
+        }
+
+        const orderedSets = [...tplExercise.sets].sort(
+          (a, b) => a.set_number - b.set_number || a.id - b.id,
+        );
+        const existingSetCount = existingExercise ? existingExercise.sets.length : 0;
+        for (const tplSet of orderedSets.slice(existingSetCount)) {
+          await addScheduleSet(
+            selectedProgramId,
+            currentWeek.id,
+            selectedEntryId,
+            targetExerciseId,
+            {
+              set_type: tplSet.set_type as SetType,
+              target_reps_min: tplSet.target_reps_min,
+              target_reps_max: tplSet.target_reps_max,
+              target_weight: tplSet.target_weight,
+              target_rir: tplSet.target_rir,
+              target_rpe: tplSet.target_rpe,
+              rest_seconds: tplSet.rest_seconds,
+            },
+          );
+          mutated = true;
+        }
+      }
+      clearImportBaseline(key);
+    } finally {
+      if (mutated) {
+        await invalidateWorkoutPrograms(queryClient);
+      }
+    }
   }
 
   async function handleDeleteScheduleExercise(exerciseRowId: number) {
@@ -1204,10 +1370,24 @@ export default function WorkoutPrograms({
                 <button
                   type="button"
                   className="secondary-button compact"
-                  onClick={() => setSchedulePickerOpen((v) => !v)}
+                  onClick={() => {
+                    setScheduleImportOpen(false);
+                    setSchedulePickerOpen((v) => !v);
+                  }}
                 >
                   <Plus size={14} />
                   <span>{t('Добавить упражнение')}</span>
+                </button>
+                <button
+                  type="button"
+                  className="secondary-button compact"
+                  onClick={() => {
+                    setSchedulePickerOpen(false);
+                    setScheduleImportOpen((v) => !v);
+                  }}
+                >
+                  <Download size={14} />
+                  <span>{t('Импорт из шаблона')}</span>
                 </button>
               </div>
 
@@ -1215,6 +1395,13 @@ export default function WorkoutPrograms({
                 <PlannedExercisePicker
                   onSelect={handleAddScheduleExercise}
                   onClose={() => setSchedulePickerOpen(false)}
+                />
+              )}
+
+              {scheduleImportOpen && (
+                <TemplateImportPicker
+                  onImport={handleImportTemplateToScheduleEntry}
+                  onClose={() => setScheduleImportOpen(false)}
                 />
               )}
 
@@ -1233,7 +1420,14 @@ export default function WorkoutPrograms({
                 scheduleEntryDetailQuery.data.exercises.map((exercise) => (
                   <article key={exercise.id} className="workout-card">
                     <div className="workout-card-top">
-                      <h3>{exercise.exercise_name}</h3>
+                      <h3>
+                        {localizeExerciseName(
+                          exercise.exercise_name,
+                          language,
+                          exercise.source_exercise_id !== null &&
+                            systemExerciseIds.has(exercise.source_exercise_id),
+                        )}
+                      </h3>
                       <div className="workout-inline-actions">
                         <small className="workout-muted">
                           {t('Отдых {time}', {
@@ -1562,7 +1756,15 @@ export default function WorkoutPrograms({
                 templateDetailQuery.data.exercises.map((exercise) => (
                   <article key={exercise.id} className="workout-card">
                     <div className="workout-card-top">
-                      <h3>{exercise.exercise_name || t('Упражнение')}</h3>
+                      <h3>
+                        {exercise.exercise_name
+                          ? localizeExerciseName(
+                              exercise.exercise_name,
+                              language,
+                              exercise.exercise_is_system,
+                            )
+                          : t('Упражнение')}
+                      </h3>
                       <div className="workout-inline-actions">
                         <small className="workout-muted">
                           {t('Отдых {time}', {

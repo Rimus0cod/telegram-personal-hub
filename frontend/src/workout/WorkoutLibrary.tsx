@@ -11,6 +11,7 @@ import {
   listMuscleGroups,
   updateExercise,
 } from './api';
+import { localizeExerciseDescription, localizeExerciseName } from './exerciseI18n';
 import {
   EQUIPMENT_LABELS,
   EQUIPMENT_OPTIONS,
@@ -42,7 +43,7 @@ function deduplicateById(items: Exercise[]): Exercise[] {
 }
 
 export default function WorkoutLibrary({ initData }: WorkoutLibraryProps) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const queryClient = useQueryClient();
   const [searchText, setSearchText] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
@@ -247,7 +248,7 @@ export default function WorkoutLibrary({ initData }: WorkoutLibraryProps) {
           {exercise && (
             <article className="workout-card">
               <div className="workout-card-top">
-                <h2>{exercise.name}</h2>
+                <h2>{localizeExerciseName(exercise.name, language, exercise.is_system)}</h2>
                 <span className="workout-badge">
                   {exercise.is_system ? t('Базовое') : t('Моё')}
                 </span>
@@ -297,7 +298,12 @@ export default function WorkoutLibrary({ initData }: WorkoutLibraryProps) {
               <div className="workout-detail-block">
                 <small>{t('Описание')}</small>
                 <p className="workout-muted">
-                  {exercise.description || t('Описание пока не добавлено.')}
+                  {localizeExerciseDescription(
+                    exercise.name,
+                    exercise.description,
+                    language,
+                    exercise.is_system,
+                  ) || t('Описание пока не добавлено.')}
                 </p>
               </div>
 
@@ -652,7 +658,7 @@ export default function WorkoutLibrary({ initData }: WorkoutLibraryProps) {
             onClick={() => setSelectedExerciseId(exercise.id)}
           >
             <div className="workout-card-top">
-              <strong>{exercise.name}</strong>
+              <strong>{localizeExerciseName(exercise.name, language, exercise.is_system)}</strong>
               <span className="workout-badge">
                 {exercise.is_system ? t('Базовое') : t('Моё')}
               </span>

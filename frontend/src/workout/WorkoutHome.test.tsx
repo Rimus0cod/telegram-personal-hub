@@ -710,7 +710,7 @@ describe('WorkoutHome & screens', () => {
     renderWorkoutHome();
     fireEvent.click(screen.getByRole('tab', { name: 'Упражнения' }));
 
-    await waitFor(() => expect(screen.getByText('Bench Press')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText('Жим лёжа')).toBeInTheDocument());
     expect(screen.getByRole('button', { name: 'Грудь' })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Грудь' }));
@@ -738,7 +738,7 @@ describe('WorkoutHome & screens', () => {
       expect(searchCall).toBeTruthy();
     });
 
-    fireEvent.click(screen.getByText('Bench Press'));
+    fireEvent.click(screen.getByText('Жим лёжа'));
     await waitFor(() => expect(screen.getByText('Barbell chest press')).toBeInTheDocument());
     expect(screen.getByText('Горизонтальный жим')).toBeInTheDocument();
   });

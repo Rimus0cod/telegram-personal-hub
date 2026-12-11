@@ -1,6 +1,8 @@
 import { Check, Dumbbell } from 'lucide-react';
 import { useI18n } from '../../i18n-provider';
+import { hasCanonicalSystemExerciseName, localizeExerciseName } from '../exerciseI18n';
 import type { SessionExercise } from '../types';
+import { useSystemExerciseIds } from '../useSystemExerciseIds';
 
 export function sortSessionExercises(
   exercises: readonly SessionExercise[],
@@ -23,15 +25,26 @@ export function getDefaultExerciseId(exercises: readonly SessionExercise[]): num
 export interface GymExerciseStripProps {
   exercises: readonly SessionExercise[];
   selectedExerciseId: number | null;
+  systemExerciseIds?: ReadonlySet<number>;
   onSelectExercise: (exerciseId: number) => void;
 }
 
 export default function GymExerciseStrip({
   exercises,
   selectedExerciseId,
+  systemExerciseIds,
   onSelectExercise,
 }: GymExerciseStripProps) {
-  const { t, formatNumber } = useI18n();
+  const { t, language, formatNumber } = useI18n();
+  const fallbackSystemIds = useSystemExerciseIds(
+    systemExerciseIds === undefined &&
+      exercises.some(
+        (ex) =>
+          ex.source_exercise_id !== null &&
+          hasCanonicalSystemExerciseName(ex.exercise_name),
+      ),
+  );
+  const resolvedSystemIds = systemExerciseIds ?? fallbackSystemIds;
 
   if (exercises.length === 0) {
     return (
@@ -67,7 +80,13 @@ export default function GymExerciseStrip({
             <span className="gym-exercise-chip-title">
               {isCompleted && <Check size={13} aria-hidden="true" />}
               <span>
-                {formatNumber(index + 1)}. {exercise.exercise_name}
+                {formatNumber(index + 1)}.{' '}
+                {localizeExerciseName(
+                  exercise.exercise_name,
+                  language,
+                  exercise.source_exercise_id !== null &&
+                    resolvedSystemIds.has(exercise.source_exercise_id),
+                )}
               </span>
             </span>
             <span className="gym-exercise-chip-count">

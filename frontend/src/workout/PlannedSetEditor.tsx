@@ -1,12 +1,13 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Plus, RefreshCw, Search, Trash2, X } from 'lucide-react';
+import { Download, Plus, RefreshCw, Search, Trash2, X } from 'lucide-react';
 import { friendlyError } from '../i18n';
 import { useI18n } from '../i18n-provider';
-import { listExercises } from './api';
+import { listExercises, listTemplates } from './api';
+import { localizeExerciseName } from './exerciseI18n';
 import { EQUIPMENT_LABELS, MUSCLE_GROUP_LABELS, SET_TYPE_LABELS, labelFor } from './labels';
 import { workoutKeys } from './queryKeys';
-import type { AddTemplateSetInput, Exercise, SetType } from './types';
+import type { AddTemplateSetInput, Exercise, SetType, TemplateSummary } from './types';
 
 export interface PlannedExercisePickerProps {
   disabled?: boolean;
@@ -19,7 +20,7 @@ export function PlannedExercisePicker({
   onSelect,
   onClose,
 }: PlannedExercisePickerProps) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const [searchText, setSearchText] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [restSeconds, setRestSeconds] = useState('90');
@@ -60,7 +61,11 @@ export function PlannedExercisePicker({
       await onSelect(exercise, safeRest);
       onClose();
     } catch (err) {
-      setError(friendlyError(err, t));
+      setError(
+        err instanceof Error && err.name === 'ImportPersistenceError'
+          ? err.message
+          : friendlyError(err, t),
+      );
     } finally {
       setSubmittingId(null);
     }
@@ -143,7 +148,7 @@ export function PlannedExercisePicker({
                 onClick={() => void handlePick(exercise)}
               >
                 <span className="gym-exercise-picker-main">
-                  <strong>{exercise.name}</strong>
+                  <strong>{localizeExerciseName(exercise.name, language, exercise.is_system)}</strong>
                   <small>
                     {[muscles, equip].filter(Boolean).join(' · ') || t('Упражнение')}
                   </small>
@@ -212,7 +217,11 @@ export function AddPlannedSetForm({ disabled = false, onAdd }: AddPlannedSetForm
       });
       setOpen(false);
     } catch (err) {
-      setError(friendlyError(err, t));
+      setError(
+        err instanceof Error && err.name === 'ImportPersistenceError'
+          ? err.message
+          : friendlyError(err, t),
+      );
     } finally {
       setSubmitting(false);
     }
@@ -324,5 +333,122 @@ export function DeleteIconButton({
     >
       <Trash2 size={14} />
     </button>
+  );
+}
+
+export function TemplateImportPicker({
+  disabled = false,
+  onImport,
+  onClose,
+}: {
+  disabled?: boolean;
+  onImport: (template: TemplateSummary) => Promise<void>;
+  onClose: () => void;
+}) {
+  const { t, formatNumber } = useI18n();
+  const [importingId, setImportingId] = useState<number | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const templatesQuery = useQuery({
+    queryKey: workoutKeys.templates.list({ limit: 50, offset: 0 }),
+    queryFn: ({ signal }) => listTemplates({ limit: 50, offset: 0 }, signal),
+  });
+
+  async function handleSelect(template: TemplateSummary) {
+    if (disabled || importingId !== null) return;
+    setImportingId(template.id);
+    setError(null);
+    try {
+      await onImport(template);
+      onClose();
+    } catch (err) {
+      setError(
+        err instanceof Error && err.name === 'ImportPersistenceError'
+          ? err.message
+          : friendlyError(err, t),
+      );
+    } finally {
+      setImportingId(null);
+    }
+  }
+
+  const items = templatesQuery.data?.items ?? [];
+
+  return (
+    <section
+      className="workout-card workout-builder-form"
+      aria-label={t('Импорт из шаблона')}
+    >
+      <div className="workout-card-head">
+        <strong>{t('Импорт из шаблона')}</strong>
+        <button
+          type="button"
+          className="icon"
+          onClick={onClose}
+          disabled={importingId !== null}
+          aria-label={t('Закрыть')}
+        >
+          <X size={16} />
+        </button>
+      </div>
+
+      <p className="workout-muted">
+        {t('Упражнения и плановые подходы выбранного шаблона будут добавлены в этот день.')}
+      </p>
+
+      {error && (
+        <div className="workout-error-banner" role="alert">
+          <span>{error}</span>
+        </div>
+      )}
+
+      {templatesQuery.isLoading && (
+        <p className="inline-loading">
+          <RefreshCw size={14} className="spin" />
+          <span>{t('Загружаем шаблоны…')}</span>
+        </p>
+      )}
+
+      {templatesQuery.isError && (
+        <div className="workout-error-banner" role="alert">
+          <span>{friendlyError(templatesQuery.error, t)}</span>
+        </div>
+      )}
+
+      {!templatesQuery.isLoading && items.length === 0 && (
+        <p className="workout-muted">
+          {t('Шаблонов пока нет. Сначала создайте шаблон на вкладке «Шаблоны».')}
+        </p>
+      )}
+
+      {items.length > 0 && (
+        <div className="gym-exercise-picker-list">
+          {items.map((template) => (
+            <button
+              key={template.id}
+              type="button"
+              className="gym-exercise-picker-item"
+              disabled={disabled || importingId !== null}
+              onClick={() => void handleSelect(template)}
+            >
+              <span className="gym-exercise-picker-main">
+                <strong>{template.name}</strong>
+                <small>
+                  {t('Упражнений: {exercises} · Подходов: {sets}', {
+                    exercises: formatNumber(template.exercise_count),
+                    sets: formatNumber(template.planned_sets),
+                  })}
+                </small>
+              </span>
+              {importingId === template.id ? (
+                <RefreshCw size={15} className="spin" />
+              ) : (
+                <Download size={16} />
+              )}
+            </button>
+          ))}
+        </div>
+      )}
+    </section>
   );
 }

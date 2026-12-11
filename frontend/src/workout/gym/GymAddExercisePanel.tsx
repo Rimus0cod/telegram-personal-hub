@@ -4,6 +4,7 @@ import { Plus, RefreshCw, Search, X } from 'lucide-react';
 import { friendlyError } from '../../i18n';
 import { useI18n } from '../../i18n-provider';
 import { addSessionExercise, createOperationKey, listExercises } from '../api';
+import { localizeExerciseName } from '../exerciseI18n';
 import { EQUIPMENT_LABELS, MUSCLE_GROUP_LABELS, labelFor } from '../labels';
 import { workoutKeys } from '../queryKeys';
 import type { Exercise, SessionExercise } from '../types';
@@ -21,7 +22,7 @@ export default function GymAddExercisePanel({
   onAdded,
   onClose,
 }: GymAddExercisePanelProps) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const [searchText, setSearchText] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [customName, setCustomName] = useState('');
@@ -201,7 +202,7 @@ export default function GymAddExercisePanel({
                 onClick={() => void submitExercise({ exerciseId: exercise.id })}
               >
                 <span className="gym-exercise-picker-main">
-                  <strong>{exercise.name}</strong>
+                  <strong>{localizeExerciseName(exercise.name, language, exercise.is_system)}</strong>
                   <small>
                     {[muscles, equip].filter(Boolean).join(' · ') || t('Упражнение')}
                   </small>

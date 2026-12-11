@@ -3,6 +3,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { Ban, CheckCircle2, Plus, RefreshCw } from 'lucide-react';
 import { useTelegramBackButton } from '../api/telegram';
 import { useI18n } from '../i18n-provider';
+import { hasCanonicalSystemExerciseName } from './exerciseI18n';
 import { formatSessionPlannedVolume, formatVolumeSummary } from './format';
 import { workoutKeys } from './queryKeys';
 import type { SessionDetail, SessionExercise } from './types';
@@ -23,6 +24,7 @@ import GymSyncBanners from './gym/GymSyncBanners';
 import { clearRestTimerState } from './gym/restTimerPersistence';
 import { useGymSessionController } from './gym/useGymSessionController';
 import { useRestTimer } from './gym/useRestTimer';
+import { useSystemExerciseIds } from './useSystemExerciseIds';
 
 export interface ActiveSessionScreenProps {
   session: SessionDetail;
@@ -81,6 +83,13 @@ export default function ActiveSessionScreen({
   const gym = useGymSessionController({ session });
   const restTimer = useRestTimer({ session });
   const effectiveSession = gym.effectiveSession;
+  const systemExerciseIds = useSystemExerciseIds(
+    effectiveSession.exercises.some(
+      (ex) =>
+        ex.source_exercise_id !== null &&
+        hasCanonicalSystemExerciseName(ex.exercise_name),
+    ),
+  );
 
   const sortedExercises = useMemo(
     () => sortSessionExercises(effectiveSession.exercises),
@@ -444,6 +453,7 @@ export default function ActiveSessionScreen({
       <GymExerciseStrip
         exercises={sortedExercises}
         selectedExerciseId={activeExercise?.id ?? null}
+        systemExerciseIds={systemExerciseIds}
         onSelectExercise={setSelectedExerciseId}
       />
 
@@ -472,6 +482,7 @@ export default function ActiveSessionScreen({
         <GymExerciseWorkspace
           sessionId={effectiveSession.id}
           exercise={activeExercise}
+          systemExerciseIds={systemExerciseIds}
           syncStatus={gym.syncStatus}
           isClosing={gym.isClosing}
           isRateLimited={gym.isRateLimited}
