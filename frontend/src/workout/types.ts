@@ -377,3 +377,109 @@ export interface TemplateListFilters {
   limit?: number;
   offset?: number;
 }
+
+export interface CreateExerciseInput {
+  name: string;
+  description?: string | null;
+  equipment?: string | null;
+  movement_type?: string | null;
+  primary_muscle_groups?: string[];
+  secondary_muscle_groups?: string[];
+}
+
+export type UpdateExerciseInput = Partial<CreateExerciseInput>;
+
+export interface CreateTemplateInput {
+  name: string;
+  description?: string | null;
+}
+
+export interface UpdateTemplateInput {
+  name?: string;
+  description?: string | null;
+}
+
+export interface AddTemplateExerciseInput {
+  exercise_id: number;
+  sort_order?: number | null;
+  notes?: string | null;
+  rest_seconds?: number;
+}
+
+export interface UpdateTemplateExerciseInput {
+  sort_order?: number;
+  notes?: string | null;
+  rest_seconds?: number;
+}
+
+export interface AddTemplateSetInput {
+  set_number?: number | null;
+  set_type?: SetType;
+  target_reps_min: number;
+  target_reps_max: number;
+  target_weight?: number | null;
+  target_rir?: number | null;
+  target_rpe?: number | null;
+  rest_seconds?: number | null;
+}
+
+export type UpdateTemplateSetInput = Partial<AddTemplateSetInput>;
+
+export interface CreateProgramInput {
+  name: string;
+  description?: string | null;
+  goal?: string | null;
+  duration_weeks: number;
+  start_date?: string | null;
+}
+
+export type UpdateProgramInput = Partial<CreateProgramInput>;
+
+export interface CreateWeekInput {
+  week_number: number;
+  name?: string | null;
+  week_type?: WeekType;
+  notes?: string | null;
+}
+
+export type UpdateWeekInput = Partial<CreateWeekInput>;
+
+export interface CopyWeekInput {
+  target_week_number?: number | null;
+}
+
+export interface SaveScheduleEntryInput {
+  day_of_week: number;
+  template_id?: number | null;
+  title?: string | null;
+  notes?: string | null;
+  sort_order?: number;
+}
+
+export interface SaveScheduleInput {
+  entries: SaveScheduleEntryInput[];
+}
+
+export interface UpdateScheduleEntryInput {
+  title?: string | null;
+  notes?: string | null;
+  sort_order?: number;
+}
+
+export interface AddScheduleExerciseInput {
+  exercise_id?: number | null;
+  name?: string | null;
+  sort_order?: number | null;
+  notes?: string | null;
+  rest_seconds?: number;
+}
+
+export interface UpdateScheduleExerciseInput {
+  name?: string;
+  sort_order?: number;
+  notes?: string | null;
+  rest_seconds?: number;
+}
+
+export type AddScheduleSetInput = AddTemplateSetInput;
+export type UpdateScheduleSetInput = UpdateTemplateSetInput;

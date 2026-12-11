@@ -1,14 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Ban, CheckCircle2, RefreshCw } from 'lucide-react';
+import { useQueryClient } from '@tanstack/react-query';
+import { Ban, CheckCircle2, Plus, RefreshCw } from 'lucide-react';
 import { useTelegramBackButton } from '../api/telegram';
 import { useI18n } from '../i18n-provider';
 import { formatSessionPlannedVolume, formatVolumeSummary } from './format';
-import type { SessionDetail } from './types';
+import { workoutKeys } from './queryKeys';
+import type { SessionDetail, SessionExercise } from './types';
 import {
   useActiveSessionControl,
   type SessionCloseAction,
   type SessionClosedResult,
 } from './useActiveSessionControl';
+import GymAddExercisePanel from './gym/GymAddExercisePanel';
 import GymExerciseStrip, {
   getDefaultExerciseId,
   sortSessionExercises,
@@ -53,7 +56,9 @@ export default function ActiveSessionScreen({
   onClosed,
 }: ActiveSessionScreenProps) {
   const { t, formatDate, formatNumber } = useI18n();
+  const queryClient = useQueryClient();
   const [confirmation, setConfirmation] = useState<SessionConfirmation | null>(null);
+  const [addExerciseOpen, setAddExerciseOpen] = useState(false);
 
   const confirmLockSessionIdRef = useRef<number | null>(null);
   const dialogRef = useRef<HTMLElement | null>(null);
@@ -88,6 +93,7 @@ export default function ActiveSessionScreen({
   // Reset selected exercise only when switching to another session.
   useEffect(() => {
     setSelectedExerciseId(getDefaultExerciseId(sortSessionExercises(gym.effectiveSession.exercises)));
+    setAddExerciseOpen(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session.id]);
 
@@ -305,6 +311,23 @@ export default function ActiveSessionScreen({
       ? control.error.message
       : null;
 
+  const handleExerciseAdded = useCallback(
+    (created: SessionExercise) => {
+      setSelectedExerciseId(created.id);
+      setAddExerciseOpen(false);
+      void queryClient.invalidateQueries({ queryKey: workoutKeys.sessions.active() });
+      void queryClient.invalidateQueries({
+        queryKey: workoutKeys.sessions.previousResults(session.id),
+      });
+    },
+    [queryClient, session.id],
+  );
+
+  const canAddExercise =
+    !gym.isClosing &&
+    !gym.isRateLimited &&
+    gym.retryMetadataHealth !== 'retry_metadata_unrecoverable';
+
   return (
     <section className="workout-active-screen" aria-label={t('Активная тренировка')}>
       <GymHeader
@@ -423,6 +446,27 @@ export default function ActiveSessionScreen({
         selectedExerciseId={activeExercise?.id ?? null}
         onSelectExercise={setSelectedExerciseId}
       />
+
+      {!addExerciseOpen && (
+        <button
+          type="button"
+          className="secondary-button workout-action-button"
+          disabled={!canAddExercise}
+          onClick={() => setAddExerciseOpen(true)}
+        >
+          <Plus size={16} />
+          <span>{t('Добавить упражнение')}</span>
+        </button>
+      )}
+
+      {addExerciseOpen && (
+        <GymAddExercisePanel
+          sessionId={effectiveSession.id}
+          disabled={!canAddExercise}
+          onAdded={handleExerciseAdded}
+          onClose={() => setAddExerciseOpen(false)}
+        />
+      )}
 
       {activeExercise && (
         <GymExerciseWorkspace

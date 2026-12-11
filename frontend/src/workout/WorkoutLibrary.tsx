@@ -1,9 +1,16 @@
-import { useEffect, useMemo, useState } from 'react';
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
-import { ArrowLeft, ChevronRight, Layers, Search, X } from 'lucide-react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { ArrowLeft, ChevronRight, Layers, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
 import { friendlyError } from '../i18n';
 import { useI18n } from '../i18n-provider';
-import { getExerciseDetail, listExercises, listMuscleGroups } from './api';
+import {
+  createExercise,
+  deleteExercise,
+  getExerciseDetail,
+  listExercises,
+  listMuscleGroups,
+  updateExercise,
+} from './api';
 import {
   EQUIPMENT_LABELS,
   EQUIPMENT_OPTIONS,
@@ -12,8 +19,8 @@ import {
   MUSCLE_GROUP_LABELS,
   labelFor,
 } from './labels';
-import { workoutKeys } from './queryKeys';
-import type { Exercise, ExerciseScope } from './types';
+import { invalidateWorkoutExercises, workoutKeys } from './queryKeys';
+import type { CreateExerciseInput, Exercise, ExerciseScope } from './types';
 
 export interface WorkoutLibraryProps {
   initData: string;
@@ -36,12 +43,21 @@ function deduplicateById(items: Exercise[]): Exercise[] {
 
 export default function WorkoutLibrary({ initData }: WorkoutLibraryProps) {
   const { t } = useI18n();
+  const queryClient = useQueryClient();
   const [searchText, setSearchText] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [scope, setScope] = useState<ExerciseScope>('all');
   const [muscleGroup, setMuscleGroup] = useState<string>('');
   const [equipment, setEquipment] = useState<string>('');
   const [selectedExerciseId, setSelectedExerciseId] = useState<number | null>(null);
+  const [composerOpen, setComposerOpen] = useState(false);
+  const [editingExercise, setEditingExercise] = useState<Exercise | null>(null);
+  const [formName, setFormName] = useState('');
+  const [formEquipment, setFormEquipment] = useState('');
+  const [formMovement, setFormMovement] = useState('');
+  const [formMuscles, setFormMuscles] = useState<string[]>([]);
+  const [formDescription, setFormDescription] = useState('');
+  const [formError, setFormError] = useState<string | null>(null);
 
   useEffect(() => {
     const timer = globalThis.setTimeout(() => {
@@ -93,6 +109,93 @@ export default function WorkoutLibrary({ initData }: WorkoutLibraryProps) {
     enabled: !!initData && selectedExerciseId !== null,
     placeholderData: cachedSelection,
   });
+
+  const saveExerciseMutation = useMutation({
+    mutationFn: async (payload: CreateExerciseInput) => {
+      if (editingExercise) {
+        return updateExercise(editingExercise.id, payload);
+      }
+      return createExercise(payload);
+    },
+    onSuccess: (saved) => {
+      setComposerOpen(false);
+      setEditingExercise(null);
+      setFormError(null);
+      void invalidateWorkoutExercises(queryClient);
+      if (editingExercise) {
+        void queryClient.invalidateQueries({
+          queryKey: workoutKeys.exercises.detail(saved.id),
+        });
+      }
+    },
+    onError: (err) => {
+      setFormError(friendlyError(err, t));
+    },
+  });
+
+  const deleteExerciseMutation = useMutation({
+    mutationFn: (exerciseId: number) => deleteExercise(exerciseId),
+    onSuccess: () => {
+      setSelectedExerciseId(null);
+      setFormError(null);
+      void invalidateWorkoutExercises(queryClient);
+    },
+    onError: (err) => {
+      setFormError(friendlyError(err, t));
+    },
+  });
+
+  function openCreateExercise() {
+    setEditingExercise(null);
+    setFormName('');
+    setFormEquipment('');
+    setFormMovement('');
+    setFormMuscles([]);
+    setFormDescription('');
+    setFormError(null);
+    setComposerOpen(true);
+  }
+
+  function openEditExercise(exercise: Exercise) {
+    setEditingExercise(exercise);
+    setFormName(exercise.name);
+    setFormEquipment(exercise.equipment ?? '');
+    setFormMovement(exercise.movement_type ?? '');
+    setFormMuscles(exercise.muscle_groups.primary);
+    setFormDescription(exercise.description ?? '');
+    setFormError(null);
+    setComposerOpen(true);
+  }
+
+  function toggleMuscle(key: string) {
+    setFormMuscles((prev) =>
+      prev.includes(key) ? prev.filter((item) => item !== key) : [...prev, key],
+    );
+  }
+
+  function handleSaveExercise(event: FormEvent) {
+    event.preventDefault();
+    const trimmed = formName.trim();
+    if (!trimmed) {
+      setFormError(t('Введите название упражнения.'));
+      return;
+    }
+    saveExerciseMutation.mutate({
+      name: trimmed,
+      equipment: formEquipment || null,
+      movement_type: formMovement || null,
+      primary_muscle_groups: formMuscles,
+      description: formDescription.trim() || null,
+    });
+  }
+
+  const availableMuscleKeys = useMemo(
+    () =>
+      muscleGroupsQuery.data && muscleGroupsQuery.data.length > 0
+        ? muscleGroupsQuery.data.map((m) => m.key)
+        : Object.keys(MUSCLE_GROUP_LABELS),
+    [muscleGroupsQuery.data],
+  );
 
   const hasActiveFilters = Boolean(
     debouncedSearch || scope !== 'all' || muscleGroup || equipment,
@@ -197,7 +300,121 @@ export default function WorkoutLibrary({ initData }: WorkoutLibraryProps) {
                   {exercise.description || t('Описание пока не добавлено.')}
                 </p>
               </div>
+
+              {!exercise.is_system && (
+                <div className="workout-card-actions">
+                  <button
+                    type="button"
+                    className="secondary-button compact"
+                    onClick={() => openEditExercise(exercise)}
+                  >
+                    <Pencil size={14} />
+                    <span>{t('Редактировать')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="workout-danger-button compact"
+                    disabled={deleteExerciseMutation.isPending}
+                    onClick={() => deleteExerciseMutation.mutate(exercise.id)}
+                  >
+                    <Trash2 size={14} />
+                    <span>{t('Удалить')}</span>
+                  </button>
+                </div>
+              )}
+
+              {formError && (
+                <div className="workout-error-banner" role="alert">
+                  <span>{formError}</span>
+                </div>
+              )}
             </article>
+          )}
+
+          {composerOpen && (
+            <form className="workout-card workout-builder-form" onSubmit={handleSaveExercise}>
+              <div className="workout-card-head">
+                <strong>{editingExercise ? t('Редактировать упражнение') : t('Новое упражнение')}</strong>
+                <button
+                  type="button"
+                  className="icon"
+                  onClick={() => setComposerOpen(false)}
+                  aria-label={t('Закрыть')}
+                >
+                  <X size={16} />
+                </button>
+              </div>
+              <input
+                type="text"
+                maxLength={120}
+                value={formName}
+                onChange={(e) => setFormName(e.target.value)}
+                placeholder={t('Название упражнения')}
+                required
+              />
+              <div className="workout-builder-row">
+                <select value={formEquipment} onChange={(e) => setFormEquipment(e.target.value)}>
+                  <option value="">{t('Оборудование (необязательно)')}</option>
+                  {EQUIPMENT_OPTIONS.map((opt) => (
+                    <option key={opt} value={opt}>
+                      {labelFor(EQUIPMENT_LABELS, opt, t)}
+                    </option>
+                  ))}
+                </select>
+                <select value={formMovement} onChange={(e) => setFormMovement(e.target.value)}>
+                  <option value="">{t('Тип движения (необязательно)')}</option>
+                  {Object.keys(MOVEMENT_TYPE_LABELS).map((opt) => (
+                    <option key={opt} value={opt}>
+                      {labelFor(MOVEMENT_TYPE_LABELS, opt, t)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="workout-detail-block">
+                <small>{t('Основные мышцы')}</small>
+                <div className="workout-chip-row">
+                  {availableMuscleKeys.map((key) => (
+                    <button
+                      key={key}
+                      type="button"
+                      className={`workout-chip ${formMuscles.includes(key) ? 'active' : ''}`}
+                      aria-pressed={formMuscles.includes(key)}
+                      onClick={() => toggleMuscle(key)}
+                    >
+                      {labelFor(MUSCLE_GROUP_LABELS, key, t)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <textarea
+                rows={2}
+                maxLength={4000}
+                value={formDescription}
+                onChange={(e) => setFormDescription(e.target.value)}
+                placeholder={t('Заметка или техника выполнения (необязательно)')}
+              />
+              {formError && (
+                <div className="workout-error-banner" role="alert">
+                  <span>{formError}</span>
+                </div>
+              )}
+              <div className="workout-card-actions">
+                <button
+                  type="button"
+                  className="secondary-button compact"
+                  onClick={() => setComposerOpen(false)}
+                >
+                  {t('Отмена')}
+                </button>
+                <button
+                  type="submit"
+                  className="primary-button compact"
+                  disabled={saveExerciseMutation.isPending || !formName.trim()}
+                >
+                  {saveExerciseMutation.isPending ? t('Сохраняем…') : t('Сохранить')}
+                </button>
+              </div>
+            </form>
           )}
         </div>
       </div>
@@ -206,6 +423,103 @@ export default function WorkoutLibrary({ initData }: WorkoutLibraryProps) {
 
   return (
     <div className="workout-panel" role="tabpanel">
+      <div className="workout-toolbar-row">
+        <button
+          type="button"
+          className="primary-button compact"
+          disabled={!initData}
+          onClick={openCreateExercise}
+        >
+          <Plus size={15} />
+          <span>{t('Новое упражнение')}</span>
+        </button>
+      </div>
+
+      {composerOpen && (
+        <form className="workout-card workout-builder-form" onSubmit={handleSaveExercise}>
+          <div className="workout-card-head">
+            <strong>{editingExercise ? t('Редактировать упражнение') : t('Новое упражнение')}</strong>
+            <button
+              type="button"
+              className="icon"
+              onClick={() => setComposerOpen(false)}
+              aria-label={t('Закрыть')}
+            >
+              <X size={16} />
+            </button>
+          </div>
+          <input
+            type="text"
+            maxLength={120}
+            value={formName}
+            onChange={(e) => setFormName(e.target.value)}
+            placeholder={t('Название упражнения')}
+            required
+          />
+          <div className="workout-builder-row">
+            <select value={formEquipment} onChange={(e) => setFormEquipment(e.target.value)}>
+              <option value="">{t('Оборудование (необязательно)')}</option>
+              {EQUIPMENT_OPTIONS.map((opt) => (
+                <option key={opt} value={opt}>
+                  {labelFor(EQUIPMENT_LABELS, opt, t)}
+                </option>
+              ))}
+            </select>
+            <select value={formMovement} onChange={(e) => setFormMovement(e.target.value)}>
+              <option value="">{t('Тип движения (необязательно)')}</option>
+              {Object.keys(MOVEMENT_TYPE_LABELS).map((opt) => (
+                <option key={opt} value={opt}>
+                  {labelFor(MOVEMENT_TYPE_LABELS, opt, t)}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="workout-detail-block">
+            <small>{t('Основные мышцы')}</small>
+            <div className="workout-chip-row">
+              {availableMuscleKeys.map((key) => (
+                <button
+                  key={key}
+                  type="button"
+                  className={`workout-chip ${formMuscles.includes(key) ? 'active' : ''}`}
+                  aria-pressed={formMuscles.includes(key)}
+                  onClick={() => toggleMuscle(key)}
+                >
+                  {labelFor(MUSCLE_GROUP_LABELS, key, t)}
+                </button>
+              ))}
+            </div>
+          </div>
+          <textarea
+            rows={2}
+            maxLength={4000}
+            value={formDescription}
+            onChange={(e) => setFormDescription(e.target.value)}
+            placeholder={t('Заметка или техника выполнения (необязательно)')}
+          />
+          {formError && (
+            <div className="workout-error-banner" role="alert">
+              <span>{formError}</span>
+            </div>
+          )}
+          <div className="workout-card-actions">
+            <button
+              type="button"
+              className="secondary-button compact"
+              onClick={() => setComposerOpen(false)}
+            >
+              {t('Отмена')}
+            </button>
+            <button
+              type="submit"
+              className="primary-button compact"
+              disabled={saveExerciseMutation.isPending || !formName.trim()}
+            >
+              {saveExerciseMutation.isPending ? t('Сохраняем…') : t('Сохранить')}
+            </button>
+          </div>
+        </form>
+      )}
       <label className="search">
         <Search size={17} />
         <input

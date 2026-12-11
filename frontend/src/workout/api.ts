@@ -1,11 +1,20 @@
 import { request } from '../api/client';
 import type {
+  AddScheduleExerciseInput,
+  AddScheduleSetInput,
   AddSessionExerciseInput,
   AddSessionSetInput,
+  AddTemplateExerciseInput,
+  AddTemplateSetInput,
   CompleteSessionSetInput,
+  CopyWeekInput,
+  CreateExerciseInput,
   CreateFreeSessionInput,
+  CreateProgramInput,
   CreateSessionFromScheduleInput,
   CreateSessionFromTemplateInput,
+  CreateTemplateInput,
+  CreateWeekInput,
   Exercise,
   ExerciseList,
   ExerciseListFilters,
@@ -16,7 +25,11 @@ import type {
   ProgramList,
   ProgramListFilters,
   ProgramSchedule,
+  ProgramSummary,
+  SaveScheduleInput,
   ScheduleEntryDetail,
+  ScheduleExercise,
+  ScheduleSet,
   SessionDetail,
   SessionExercise,
   SessionHistoryFilters,
@@ -25,10 +38,23 @@ import type {
   SessionPreviousResults,
   SessionSet,
   TemplateDetail,
+  TemplateExercise,
   TemplateList,
   TemplateListFilters,
+  TemplateSet,
+  TemplateSummary,
+  UpdateExerciseInput,
+  UpdateProgramInput,
+  UpdateScheduleEntryInput,
+  UpdateScheduleExerciseInput,
+  UpdateScheduleSetInput,
   UpdateSessionExerciseInput,
   UpdateSessionInput,
+  UpdateTemplateExerciseInput,
+  UpdateTemplateInput,
+  UpdateTemplateSetInput,
+  UpdateWeekInput,
+  ProgramWeek,
 } from './types';
 
 function assertRequiredKey(value: string, fieldName: string): string {
@@ -394,4 +420,386 @@ export function getExercisePreviousResults(
 
 export function listMuscleGroups(signal?: AbortSignal): Promise<MuscleGroup[]> {
   return request<MuscleGroup[]>('/workouts/muscle-groups', { signal });
+}
+
+// Exercise CRUD
+export function createExercise(input: CreateExerciseInput): Promise<Exercise> {
+  const body = pickDefined(input, [
+    'name',
+    'description',
+    'equipment',
+    'movement_type',
+    'primary_muscle_groups',
+    'secondary_muscle_groups',
+  ]);
+  return request<Exercise>('/workouts/exercises', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+export function updateExercise(exerciseId: number, input: UpdateExerciseInput): Promise<Exercise> {
+  const body = pickDefined(input, [
+    'name',
+    'description',
+    'equipment',
+    'movement_type',
+    'primary_muscle_groups',
+    'secondary_muscle_groups',
+  ]);
+  return request<Exercise>(`/workouts/exercises/${exerciseId}`, {
+    method: 'PATCH',
+    body: JSON.stringify(body),
+  });
+}
+
+export function deleteExercise(exerciseId: number): Promise<null> {
+  return request<null>(`/workouts/exercises/${exerciseId}`, {
+    method: 'DELETE',
+  });
+}
+
+// Template CRUD
+export function createTemplate(input: CreateTemplateInput): Promise<TemplateSummary> {
+  const body = pickDefined(input, ['name', 'description']);
+  return request<TemplateSummary>('/workouts/templates', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+export function updateTemplate(
+  templateId: number,
+  input: UpdateTemplateInput,
+): Promise<TemplateSummary> {
+  const body = pickDefined(input, ['name', 'description']);
+  return request<TemplateSummary>(`/workouts/templates/${templateId}`, {
+    method: 'PATCH',
+    body: JSON.stringify(body),
+  });
+}
+
+export function deleteTemplate(templateId: number): Promise<null> {
+  return request<null>(`/workouts/templates/${templateId}`, {
+    method: 'DELETE',
+  });
+}
+
+export function addTemplateExercise(
+  templateId: number,
+  input: AddTemplateExerciseInput,
+): Promise<TemplateExercise> {
+  const body = pickDefined(input, ['exercise_id', 'sort_order', 'notes', 'rest_seconds']);
+  return request<TemplateExercise>(`/workouts/templates/${templateId}/exercises`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+export function updateTemplateExercise(
+  templateId: number,
+  exerciseRowId: number,
+  input: UpdateTemplateExerciseInput,
+): Promise<TemplateExercise> {
+  const body = pickDefined(input, ['sort_order', 'notes', 'rest_seconds']);
+  return request<TemplateExercise>(
+    `/workouts/templates/${templateId}/exercises/${exerciseRowId}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    },
+  );
+}
+
+export function deleteTemplateExercise(
+  templateId: number,
+  exerciseRowId: number,
+): Promise<null> {
+  return request<null>(`/workouts/templates/${templateId}/exercises/${exerciseRowId}`, {
+    method: 'DELETE',
+  });
+}
+
+export function addTemplateSet(
+  templateId: number,
+  exerciseRowId: number,
+  input: AddTemplateSetInput,
+): Promise<TemplateSet> {
+  const body = pickDefined(input, [
+    'set_number',
+    'set_type',
+    'target_reps_min',
+    'target_reps_max',
+    'target_weight',
+    'target_rir',
+    'target_rpe',
+    'rest_seconds',
+  ]);
+  return request<TemplateSet>(
+    `/workouts/templates/${templateId}/exercises/${exerciseRowId}/sets`,
+    {
+      method: 'POST',
+      body: JSON.stringify(body),
+    },
+  );
+}
+
+export function updateTemplateSet(
+  templateId: number,
+  exerciseRowId: number,
+  setId: number,
+  input: UpdateTemplateSetInput,
+): Promise<TemplateSet> {
+  const body = pickDefined(input, [
+    'set_number',
+    'set_type',
+    'target_reps_min',
+    'target_reps_max',
+    'target_weight',
+    'target_rir',
+    'target_rpe',
+    'rest_seconds',
+  ]);
+  return request<TemplateSet>(
+    `/workouts/templates/${templateId}/exercises/${exerciseRowId}/sets/${setId}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    },
+  );
+}
+
+export function deleteTemplateSet(
+  templateId: number,
+  exerciseRowId: number,
+  setId: number,
+): Promise<null> {
+  return request<null>(
+    `/workouts/templates/${templateId}/exercises/${exerciseRowId}/sets/${setId}`,
+    {
+      method: 'DELETE',
+    },
+  );
+}
+
+// Program, Week & Schedule CRUD
+export function createProgram(input: CreateProgramInput): Promise<ProgramSummary> {
+  const body = pickDefined(input, ['name', 'description', 'goal', 'duration_weeks', 'start_date']);
+  return request<ProgramSummary>('/workouts/programs', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+export function updateProgram(
+  programId: number,
+  input: UpdateProgramInput,
+): Promise<ProgramSummary> {
+  const body = pickDefined(input, ['name', 'description', 'goal', 'duration_weeks', 'start_date']);
+  return request<ProgramSummary>(`/workouts/programs/${programId}`, {
+    method: 'PATCH',
+    body: JSON.stringify(body),
+  });
+}
+
+export function deleteProgram(programId: number): Promise<null> {
+  return request<null>(`/workouts/programs/${programId}`, {
+    method: 'DELETE',
+  });
+}
+
+export function activateProgram(programId: number): Promise<ProgramSummary> {
+  return request<ProgramSummary>(`/workouts/programs/${programId}/activate`, {
+    method: 'POST',
+  });
+}
+
+export function archiveProgram(programId: number): Promise<ProgramSummary> {
+  return request<ProgramSummary>(`/workouts/programs/${programId}/archive`, {
+    method: 'POST',
+  });
+}
+
+export function createProgramWeek(
+  programId: number,
+  input: CreateWeekInput,
+): Promise<ProgramWeek> {
+  const body = pickDefined(input, ['week_number', 'name', 'week_type', 'notes']);
+  return request<ProgramWeek>(`/workouts/programs/${programId}/weeks`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+export function updateProgramWeek(
+  programId: number,
+  weekId: number,
+  input: UpdateWeekInput,
+): Promise<ProgramWeek> {
+  const body = pickDefined(input, ['week_number', 'name', 'week_type', 'notes']);
+  return request<ProgramWeek>(`/workouts/programs/${programId}/weeks/${weekId}`, {
+    method: 'PATCH',
+    body: JSON.stringify(body),
+  });
+}
+
+export function deleteProgramWeek(programId: number, weekId: number): Promise<null> {
+  return request<null>(`/workouts/programs/${programId}/weeks/${weekId}`, {
+    method: 'DELETE',
+  });
+}
+
+export function copyProgramWeek(
+  programId: number,
+  weekId: number,
+  input?: CopyWeekInput,
+): Promise<ProgramWeek> {
+  const body = input ? pickDefined(input, ['target_week_number']) : undefined;
+  const hasBody = body !== undefined && Object.keys(body).length > 0;
+  return request<ProgramWeek>(`/workouts/programs/${programId}/weeks/${weekId}/copy`, {
+    method: 'POST',
+    ...(hasBody ? { body: JSON.stringify(body) } : {}),
+  });
+}
+
+export function saveWeekSchedule(
+  programId: number,
+  weekId: number,
+  input: SaveScheduleInput,
+): Promise<ProgramWeek> {
+  return request<ProgramWeek>(`/workouts/programs/${programId}/weeks/${weekId}/schedule`, {
+    method: 'PUT',
+    body: JSON.stringify(input),
+  });
+}
+
+export function updateScheduleEntry(
+  programId: number,
+  weekId: number,
+  entryId: number,
+  input: UpdateScheduleEntryInput,
+): Promise<ScheduleEntryDetail> {
+  const body = pickDefined(input, ['title', 'notes', 'sort_order']);
+  return request<ScheduleEntryDetail>(
+    `/workouts/programs/${programId}/weeks/${weekId}/schedule/${entryId}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    },
+  );
+}
+
+export function addScheduleExercise(
+  programId: number,
+  weekId: number,
+  entryId: number,
+  input: AddScheduleExerciseInput,
+): Promise<ScheduleExercise> {
+  const body = pickDefined(input, ['exercise_id', 'name', 'sort_order', 'notes', 'rest_seconds']);
+  return request<ScheduleExercise>(
+    `/workouts/programs/${programId}/weeks/${weekId}/schedule/${entryId}/exercises`,
+    {
+      method: 'POST',
+      body: JSON.stringify(body),
+    },
+  );
+}
+
+export function updateScheduleExercise(
+  programId: number,
+  weekId: number,
+  entryId: number,
+  exerciseRowId: number,
+  input: UpdateScheduleExerciseInput,
+): Promise<ScheduleExercise> {
+  const body = pickDefined(input, ['name', 'sort_order', 'notes', 'rest_seconds']);
+  return request<ScheduleExercise>(
+    `/workouts/programs/${programId}/weeks/${weekId}/schedule/${entryId}/exercises/${exerciseRowId}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    },
+  );
+}
+
+export function deleteScheduleExercise(
+  programId: number,
+  weekId: number,
+  entryId: number,
+  exerciseRowId: number,
+): Promise<null> {
+  return request<null>(
+    `/workouts/programs/${programId}/weeks/${weekId}/schedule/${entryId}/exercises/${exerciseRowId}`,
+    {
+      method: 'DELETE',
+    },
+  );
+}
+
+export function addScheduleSet(
+  programId: number,
+  weekId: number,
+  entryId: number,
+  exerciseRowId: number,
+  input: AddScheduleSetInput,
+): Promise<ScheduleSet> {
+  const body = pickDefined(input, [
+    'set_number',
+    'set_type',
+    'target_reps_min',
+    'target_reps_max',
+    'target_weight',
+    'target_rir',
+    'target_rpe',
+    'rest_seconds',
+  ]);
+  return request<ScheduleSet>(
+    `/workouts/programs/${programId}/weeks/${weekId}/schedule/${entryId}/exercises/${exerciseRowId}/sets`,
+    {
+      method: 'POST',
+      body: JSON.stringify(body),
+    },
+  );
+}
+
+export function updateScheduleSet(
+  programId: number,
+  weekId: number,
+  entryId: number,
+  exerciseRowId: number,
+  setId: number,
+  input: UpdateScheduleSetInput,
+): Promise<ScheduleSet> {
+  const body = pickDefined(input, [
+    'set_number',
+    'set_type',
+    'target_reps_min',
+    'target_reps_max',
+    'target_weight',
+    'target_rir',
+    'target_rpe',
+    'rest_seconds',
+  ]);
+  return request<ScheduleSet>(
+    `/workouts/programs/${programId}/weeks/${weekId}/schedule/${entryId}/exercises/${exerciseRowId}/sets/${setId}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    },
+  );
+}
+
+export function deleteScheduleSet(
+  programId: number,
+  weekId: number,
+  entryId: number,
+  exerciseRowId: number,
+  setId: number,
+): Promise<null> {
+  return request<null>(
+    `/workouts/programs/${programId}/weeks/${weekId}/schedule/${entryId}/exercises/${exerciseRowId}/sets/${setId}`,
+    {
+      method: 'DELETE',
+    },
+  );
 }

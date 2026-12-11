@@ -1152,3 +1152,136 @@ main.workout-main-fullscreen {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
+
+/* Workout Builders & Exercise Picker */
+.workout-toolbar-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.workout-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.workout-builder-form {
+  display: grid;
+  gap: 10px;
+}
+
+.workout-builder-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 8px;
+}
+
+.workout-field-label {
+  display: grid;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.workout-inline-form {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.workout-inline-form input {
+  flex: 1;
+  min-width: 0;
+}
+
+.gym-add-exercise-panel {
+  display: grid;
+  gap: 10px;
+}
+
+.gym-exercise-picker-list {
+  display: grid;
+  gap: 6px;
+  max-height: 280px;
+  overflow-y: auto;
+}
+
+.gym-exercise-picker-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  text-align: left;
+  min-height: 44px;
+}
+
+.gym-exercise-picker-item:active {
+  background: var(--surface-2);
+}
+
+.gym-exercise-picker-main {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.gym-exercise-picker-main strong,
+.gym-exercise-picker-main small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workout-set-builder {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+}
+
+.workout-schedule-days {
+  display: grid;
+  gap: 8px;
+}
+
+.workout-day-row {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+}
+
+.workout-day-row.is-active {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  background: color-mix(in srgb, var(--accent-soft) 28%, var(--surface));
+}
+
+.workout-day-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.workout-day-toggle input[type='checkbox'] {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--accent);
+}
+
+.workout-day-inputs {
+  display: grid;
+  gap: 6px;
+}

@@ -1,14 +1,48 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
-import { ArrowLeft, CalendarDays, ChevronRight, Info, Layers, Play, RefreshCw } from 'lucide-react';
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  Archive,
+  ArrowLeft,
+  CalendarDays,
+  CheckCircle2,
+  ChevronRight,
+  Info,
+  Layers,
+  Pencil,
+  Play,
+  Plus,
+  RefreshCw,
+  Trash2,
+} from 'lucide-react';
 import { friendlyError } from '../i18n';
 import { useI18n } from '../i18n-provider';
 import {
+  activateProgram,
+  addScheduleExercise,
+  addScheduleSet,
+  addTemplateExercise,
+  addTemplateSet,
+  archiveProgram,
+  copyProgramWeek,
+  createProgram,
+  createProgramWeek,
+  createTemplate,
+  deleteProgram,
+  deleteProgramWeek,
+  deleteScheduleExercise,
+  deleteScheduleSet,
+  deleteTemplate,
+  deleteTemplateExercise,
+  deleteTemplateSet,
   getProgramDetail,
   getScheduleEntryDetail,
   getTemplateDetail,
   listPrograms,
   listTemplates,
+  saveWeekSchedule,
+  updateProgram,
+  updateProgramWeek,
+  updateTemplate,
 } from './api';
 import {
   formatRepRange,
@@ -26,10 +60,33 @@ import {
   WEEK_TYPE_LABELS,
   labelFor,
 } from './labels';
-import { workoutKeys } from './queryKeys';
+import {
+  AddPlannedSetForm,
+  DeleteIconButton,
+  PlannedExercisePicker,
+} from './PlannedSetEditor';
+import {
+  AddWeekButton,
+  CopyWeekButton,
+  ProgramForm,
+  TemplateForm,
+  WeekForm,
+  WeekScheduleEditor,
+} from './ProgramPeriodizationEditor';
+import {
+  invalidateWorkoutPrograms,
+  invalidateWorkoutTemplates,
+  workoutKeys,
+} from './queryKeys';
 import { calendarDateToLocalMidday, resolveProgramScheduleState } from './schedule-utils';
 import type {
+  AddTemplateSetInput,
+  CreateProgramInput,
+  CreateTemplateInput,
+  CreateWeekInput,
+  Exercise,
   ProgramStatusFilter,
+  SaveScheduleEntryInput,
   ScheduleSet,
   SessionDetail,
   TemplateSet,
@@ -70,9 +127,13 @@ const PROGRAM_STATUS_FILTERS: readonly { id: ProgramStatusFilter; label: string 
 function PlannedSetRow({
   setItem,
   defaultRestSeconds,
+  onDelete,
+  deleting = false,
 }: {
   setItem: TemplateSet | ScheduleSet;
   defaultRestSeconds: number;
+  onDelete?: () => void;
+  deleting?: boolean;
 }) {
   const { t, formatNumber } = useI18n();
   const rir = formatRir(setItem.target_rir, formatNumber);
@@ -93,6 +154,13 @@ function PlannedSetRow({
         {' · '}
         {t('Отдых {time}', { time: formatRestSeconds(rest, formatNumber, t) })}
       </span>
+      {onDelete && (
+        <DeleteIconButton
+          label={t('Удалить подход')}
+          disabled={deleting}
+          onClick={onDelete}
+        />
+      )}
     </div>
   );
 }
@@ -104,12 +172,21 @@ export default function WorkoutPrograms({
   onOpenActiveSession,
 }: WorkoutProgramsProps) {
   const { t, formatDate, formatNumber } = useI18n();
+  const queryClient = useQueryClient();
   const [mode, setMode] = useState<ProgramsMode>('programs');
   const [statusFilter, setStatusFilter] = useState<ProgramStatusFilter>('all');
   const [selectedProgramId, setSelectedProgramId] = useState<number | null>(null);
   const [selectedWeekId, setSelectedWeekId] = useState<number | null>(null);
   const [selectedEntryId, setSelectedEntryId] = useState<number | null>(null);
   const [selectedTemplateId, setSelectedTemplateId] = useState<number | null>(null);
+
+  const [programFormMode, setProgramFormMode] = useState<'create' | 'edit' | null>(null);
+  const [weekFormMode, setWeekFormMode] = useState<'create' | 'edit' | null>(null);
+  const [scheduleEditorOpen, setScheduleEditorOpen] = useState(false);
+  const [schedulePickerOpen, setSchedulePickerOpen] = useState(false);
+  const [templateFormMode, setTemplateFormMode] = useState<'create' | 'edit' | null>(null);
+  const [templatePickerOpen, setTemplatePickerOpen] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const programsQuery = useInfiniteQuery({
     queryKey: workoutKeys.programs.list({ status: statusFilter, limit: PAGE_LIMIT }),
@@ -207,6 +284,241 @@ export default function WorkoutPrograms({
     setSelectedWeekId(null);
     setSelectedEntryId(null);
     setSelectedTemplateId(null);
+    setProgramFormMode(null);
+    setWeekFormMode(null);
+    setScheduleEditorOpen(false);
+    setSchedulePickerOpen(false);
+    setTemplateFormMode(null);
+    setTemplatePickerOpen(false);
+    setActionError(null);
+  }
+
+  const saveProgramMutation = useMutation({
+    mutationFn: async (input: CreateProgramInput) => {
+      if (programFormMode === 'edit' && selectedProgramId !== null) {
+        return updateProgram(selectedProgramId, input);
+      }
+      return createProgram(input);
+    },
+    onSuccess: (saved) => {
+      setProgramFormMode(null);
+      setActionError(null);
+      void invalidateWorkoutPrograms(queryClient);
+      setSelectedProgramId(saved.id);
+    },
+    onError: (err) => setActionError(friendlyError(err, t)),
+  });
+
+  const programActionMutation = useMutation({
+    mutationFn: async ({
+      kind,
+      programId,
+    }: {
+      kind: 'activate' | 'archive' | 'delete';
+      programId: number;
+    }) => {
+      if (kind === 'activate') return activateProgram(programId);
+      if (kind === 'archive') return archiveProgram(programId);
+      return deleteProgram(programId);
+    },
+    onSuccess: (_res, vars) => {
+      setActionError(null);
+      void invalidateWorkoutPrograms(queryClient);
+      if (vars.kind === 'delete') {
+        setSelectedProgramId(null);
+        setSelectedWeekId(null);
+        setSelectedEntryId(null);
+      }
+    },
+    onError: (err) => setActionError(friendlyError(err, t)),
+  });
+
+  const saveWeekMutation = useMutation({
+    mutationFn: async (input: CreateWeekInput) => {
+      if (selectedProgramId === null) throw new Error('Program not selected');
+      if (weekFormMode === 'edit' && currentWeek) {
+        return updateProgramWeek(selectedProgramId, currentWeek.id, input);
+      }
+      return createProgramWeek(selectedProgramId, input);
+    },
+    onSuccess: (saved) => {
+      setWeekFormMode(null);
+      setActionError(null);
+      void invalidateWorkoutPrograms(queryClient);
+      setSelectedWeekId(saved.id);
+    },
+    onError: (err) => setActionError(friendlyError(err, t)),
+  });
+
+  const copyWeekMutation = useMutation({
+    mutationFn: async ({
+      programId,
+      weekId,
+      targetWeekNumber,
+    }: {
+      programId: number;
+      weekId: number;
+      targetWeekNumber: number;
+    }) => copyProgramWeek(programId, weekId, { target_week_number: targetWeekNumber }),
+    onSuccess: (copied) => {
+      setActionError(null);
+      void invalidateWorkoutPrograms(queryClient);
+      setSelectedWeekId(copied.id);
+    },
+    onError: (err) => setActionError(friendlyError(err, t)),
+  });
+
+  const deleteWeekMutation = useMutation({
+    mutationFn: async ({ programId, weekId }: { programId: number; weekId: number }) =>
+      deleteProgramWeek(programId, weekId),
+    onSuccess: () => {
+      setActionError(null);
+      setSelectedWeekId(null);
+      setScheduleEditorOpen(false);
+      void invalidateWorkoutPrograms(queryClient);
+    },
+    onError: (err) => setActionError(friendlyError(err, t)),
+  });
+
+  const saveScheduleMutation = useMutation({
+    mutationFn: async (entries: SaveScheduleEntryInput[]) => {
+      if (selectedProgramId === null || !currentWeek) {
+        throw new Error('Week not selected');
+      }
+      return saveWeekSchedule(selectedProgramId, currentWeek.id, { entries });
+    },
+    onSuccess: () => {
+      setScheduleEditorOpen(false);
+      setActionError(null);
+      void invalidateWorkoutPrograms(queryClient);
+    },
+    onError: (err) => setActionError(friendlyError(err, t)),
+  });
+
+  const saveTemplateMutation = useMutation({
+    mutationFn: async (input: CreateTemplateInput) => {
+      if (templateFormMode === 'edit' && selectedTemplateId !== null) {
+        return updateTemplate(selectedTemplateId, input);
+      }
+      return createTemplate(input);
+    },
+    onSuccess: (saved) => {
+      setTemplateFormMode(null);
+      setActionError(null);
+      void invalidateWorkoutTemplates(queryClient);
+      setSelectedTemplateId(saved.id);
+    },
+    onError: (err) => setActionError(friendlyError(err, t)),
+  });
+
+  const deleteTemplateMutation = useMutation({
+    mutationFn: (templateId: number) => deleteTemplate(templateId),
+    onSuccess: () => {
+      setActionError(null);
+      setSelectedTemplateId(null);
+      void invalidateWorkoutTemplates(queryClient);
+    },
+    onError: (err) => setActionError(friendlyError(err, t)),
+  });
+
+  const nextAvailableWeekNumber = useMemo(() => {
+    const used = new Set(sortedWeeks.map((w) => w.week_number));
+    const duration = programDetailQuery.data?.duration_weeks ?? 52;
+    for (let n = 1; n <= duration; n++) {
+      if (!used.has(n)) return n;
+    }
+    return sortedWeeks.length + 1;
+  }, [programDetailQuery.data?.duration_weeks, sortedWeeks]);
+
+  async function handleAddTemplateExercise(exercise: Exercise, restSeconds: number) {
+    if (selectedTemplateId === null) return;
+    await addTemplateExercise(selectedTemplateId, {
+      exercise_id: exercise.id,
+      rest_seconds: restSeconds,
+    });
+    await invalidateWorkoutTemplates(queryClient);
+  }
+
+  async function handleDeleteTemplateExercise(exerciseRowId: number) {
+    if (selectedTemplateId === null) return;
+    setActionError(null);
+    try {
+      await deleteTemplateExercise(selectedTemplateId, exerciseRowId);
+      await invalidateWorkoutTemplates(queryClient);
+    } catch (err) {
+      setActionError(friendlyError(err, t));
+    }
+  }
+
+  async function handleAddTemplateSet(exerciseRowId: number, input: AddTemplateSetInput) {
+    if (selectedTemplateId === null) return;
+    await addTemplateSet(selectedTemplateId, exerciseRowId, input);
+    await invalidateWorkoutTemplates(queryClient);
+  }
+
+  async function handleDeleteTemplateSet(exerciseRowId: number, setId: number) {
+    if (selectedTemplateId === null) return;
+    setActionError(null);
+    try {
+      await deleteTemplateSet(selectedTemplateId, exerciseRowId, setId);
+      await invalidateWorkoutTemplates(queryClient);
+    } catch (err) {
+      setActionError(friendlyError(err, t));
+    }
+  }
+
+  async function handleAddScheduleExercise(exercise: Exercise, restSeconds: number) {
+    if (selectedProgramId === null || !currentWeek || selectedEntryId === null) return;
+    await addScheduleExercise(selectedProgramId, currentWeek.id, selectedEntryId, {
+      exercise_id: exercise.id,
+      rest_seconds: restSeconds,
+    });
+    await invalidateWorkoutPrograms(queryClient);
+  }
+
+  async function handleDeleteScheduleExercise(exerciseRowId: number) {
+    if (selectedProgramId === null || !currentWeek || selectedEntryId === null) return;
+    setActionError(null);
+    try {
+      await deleteScheduleExercise(
+        selectedProgramId,
+        currentWeek.id,
+        selectedEntryId,
+        exerciseRowId,
+      );
+      await invalidateWorkoutPrograms(queryClient);
+    } catch (err) {
+      setActionError(friendlyError(err, t));
+    }
+  }
+
+  async function handleAddScheduleSet(exerciseRowId: number, input: AddTemplateSetInput) {
+    if (selectedProgramId === null || !currentWeek || selectedEntryId === null) return;
+    await addScheduleSet(
+      selectedProgramId,
+      currentWeek.id,
+      selectedEntryId,
+      exerciseRowId,
+      input,
+    );
+    await invalidateWorkoutPrograms(queryClient);
+  }
+
+  async function handleDeleteScheduleSet(exerciseRowId: number, setId: number) {
+    if (selectedProgramId === null || !currentWeek || selectedEntryId === null) return;
+    setActionError(null);
+    try {
+      await deleteScheduleSet(
+        selectedProgramId,
+        currentWeek.id,
+        selectedEntryId,
+        exerciseRowId,
+        setId,
+      );
+      await invalidateWorkoutPrograms(queryClient);
+    } catch (err) {
+      setActionError(friendlyError(err, t));
+    }
   }
 
   return (
@@ -263,6 +575,33 @@ export default function WorkoutPrograms({
 
       {mode === 'programs' && selectedProgramId === null && (
         <>
+          <div className="workout-toolbar-row">
+            <button
+              type="button"
+              className="primary-button compact"
+              disabled={!initData}
+              onClick={() => {
+                setActionError(null);
+                setProgramFormMode('create');
+              }}
+            >
+              <Plus size={15} />
+              <span>{t('Новая программа')}</span>
+            </button>
+          </div>
+
+          {programFormMode === 'create' && (
+            <ProgramForm
+              submitting={saveProgramMutation.isPending}
+              error={actionError}
+              onSubmit={(input) => saveProgramMutation.mutate(input)}
+              onCancel={() => {
+                setProgramFormMode(null);
+                setActionError(null);
+              }}
+            />
+          )}
+
           <div className="workout-chip-row" role="group" aria-label={t('Статус программы')}>
             {PROGRAM_STATUS_FILTERS.map((filter) => (
               <button
@@ -456,12 +795,118 @@ export default function WorkoutPrograms({
                           })}
                   </p>
                 )}
+                <div className="workout-card-actions">
+                  {programDetailQuery.data.status !== 'active' && (
+                    <button
+                      type="button"
+                      className="primary-button compact"
+                      disabled={programActionMutation.isPending}
+                      onClick={() =>
+                        programActionMutation.mutate({
+                          kind: 'activate',
+                          programId: programDetailQuery.data.id,
+                        })
+                      }
+                    >
+                      <CheckCircle2 size={14} />
+                      <span>{t('Активировать')}</span>
+                    </button>
+                  )}
+                  {programDetailQuery.data.status !== 'archived' && (
+                    <button
+                      type="button"
+                      className="secondary-button compact"
+                      disabled={programActionMutation.isPending}
+                      onClick={() =>
+                        programActionMutation.mutate({
+                          kind: 'archive',
+                          programId: programDetailQuery.data.id,
+                        })
+                      }
+                    >
+                      <Archive size={14} />
+                      <span>{t('В архив')}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="secondary-button compact"
+                    onClick={() => {
+                      setActionError(null);
+                      setProgramFormMode('edit');
+                    }}
+                  >
+                    <Pencil size={14} />
+                    <span>{t('Изменить')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="workout-danger-button compact"
+                    disabled={programActionMutation.isPending}
+                    onClick={() =>
+                      programActionMutation.mutate({
+                        kind: 'delete',
+                        programId: programDetailQuery.data.id,
+                      })
+                    }
+                  >
+                    <Trash2 size={14} />
+                    <span>{t('Удалить')}</span>
+                  </button>
+                </div>
               </article>
+
+              {programFormMode === 'edit' && (
+                <ProgramForm
+                  initial={programDetailQuery.data}
+                  submitting={saveProgramMutation.isPending}
+                  error={actionError}
+                  onSubmit={(input) => saveProgramMutation.mutate(input)}
+                  onCancel={() => {
+                    setProgramFormMode(null);
+                    setActionError(null);
+                  }}
+                />
+              )}
+
+              {actionError && programFormMode === null && weekFormMode === null && !scheduleEditorOpen && (
+                <div className="workout-error-banner" role="alert">
+                  <span>{actionError}</span>
+                </div>
+              )}
+
+              <div className="workout-toolbar-row">
+                <AddWeekButton
+                  disabled={
+                    saveWeekMutation.isPending ||
+                    sortedWeeks.length >= programDetailQuery.data.duration_weeks
+                  }
+                  onClick={() => {
+                    setActionError(null);
+                    setWeekFormMode('create');
+                  }}
+                />
+              </div>
+
+              {weekFormMode === 'create' && (
+                <WeekForm
+                  defaultWeekNumber={nextAvailableWeekNumber}
+                  maxWeeks={programDetailQuery.data.duration_weeks}
+                  submitting={saveWeekMutation.isPending}
+                  error={actionError}
+                  onSubmit={(input) => saveWeekMutation.mutate(input)}
+                  onCancel={() => {
+                    setWeekFormMode(null);
+                    setActionError(null);
+                  }}
+                />
+              )}
 
               {sortedWeeks.length === 0 ? (
                 <div className="workout-empty">
                   <CalendarDays size={22} />
                   <b>{t('В программе пока нет недель')}</b>
+                  <small>{t('Добавьте первую неделю и расписание тренировок для периодизации.')}</small>
                 </div>
               ) : (
                 <>
@@ -473,7 +918,11 @@ export default function WorkoutPrograms({
                         role="tab"
                         aria-selected={currentWeek?.id === week.id}
                         className={`workout-chip ${currentWeek?.id === week.id ? 'active' : ''}`}
-                        onClick={() => setSelectedWeekId(week.id)}
+                        onClick={() => {
+                          setSelectedWeekId(week.id);
+                          setScheduleEditorOpen(false);
+                          setWeekFormMode(null);
+                        }}
                       >
                         {t('Неделя {week}', { week: formatNumber(week.week_number) })}
                       </button>
@@ -492,6 +941,86 @@ export default function WorkoutPrograms({
                         </span>
                       </div>
                       {currentWeek.notes && <p className="workout-muted">{currentWeek.notes}</p>}
+
+                      <div className="workout-card-actions">
+                        <button
+                          type="button"
+                          className="secondary-button compact"
+                          onClick={() => {
+                            setActionError(null);
+                            setScheduleEditorOpen((v) => !v);
+                          }}
+                        >
+                          <CalendarDays size={14} />
+                          <span>{t('Расписание')}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="secondary-button compact"
+                          onClick={() => {
+                            setActionError(null);
+                            setWeekFormMode('edit');
+                          }}
+                        >
+                          <Pencil size={14} />
+                          <span>{t('Тип недели')}</span>
+                        </button>
+                        {nextAvailableWeekNumber <= programDetailQuery.data.duration_weeks && (
+                          <CopyWeekButton
+                            disabled={copyWeekMutation.isPending}
+                            nextWeekNumber={nextAvailableWeekNumber}
+                            onCopy={() =>
+                              copyWeekMutation.mutate({
+                                programId: programDetailQuery.data.id,
+                                weekId: currentWeek.id,
+                                targetWeekNumber: nextAvailableWeekNumber,
+                              })
+                            }
+                          />
+                        )}
+                        <button
+                          type="button"
+                          className="workout-danger-button compact"
+                          disabled={deleteWeekMutation.isPending}
+                          onClick={() =>
+                            deleteWeekMutation.mutate({
+                              programId: programDetailQuery.data.id,
+                              weekId: currentWeek.id,
+                            })
+                          }
+                        >
+                          <Trash2 size={14} />
+                          <span>{t('Удалить неделю')}</span>
+                        </button>
+                      </div>
+
+                      {weekFormMode === 'edit' && (
+                        <WeekForm
+                          initial={currentWeek}
+                          defaultWeekNumber={currentWeek.week_number}
+                          maxWeeks={programDetailQuery.data.duration_weeks}
+                          submitting={saveWeekMutation.isPending}
+                          error={actionError}
+                          onSubmit={(input) => saveWeekMutation.mutate(input)}
+                          onCancel={() => {
+                            setWeekFormMode(null);
+                            setActionError(null);
+                          }}
+                        />
+                      )}
+
+                      {scheduleEditorOpen && (
+                        <WeekScheduleEditor
+                          week={currentWeek}
+                          submitting={saveScheduleMutation.isPending}
+                          error={actionError}
+                          onSave={(entries) => saveScheduleMutation.mutate(entries)}
+                          onCancel={() => {
+                            setScheduleEditorOpen(false);
+                            setActionError(null);
+                          }}
+                        />
+                      )}
 
                       {currentWeek.schedule.length === 0 ? (
                         <p className="workout-muted">{t('На этой неделе тренировок нет.')}</p>
@@ -671,6 +1200,30 @@ export default function WorkoutPrograms({
                 </button>
               </article>
 
+              <div className="workout-toolbar-row">
+                <button
+                  type="button"
+                  className="secondary-button compact"
+                  onClick={() => setSchedulePickerOpen((v) => !v)}
+                >
+                  <Plus size={14} />
+                  <span>{t('Добавить упражнение')}</span>
+                </button>
+              </div>
+
+              {schedulePickerOpen && (
+                <PlannedExercisePicker
+                  onSelect={handleAddScheduleExercise}
+                  onClose={() => setSchedulePickerOpen(false)}
+                />
+              )}
+
+              {actionError && (
+                <div className="workout-error-banner" role="alert">
+                  <span>{actionError}</span>
+                </div>
+              )}
+
               {scheduleEntryDetailQuery.data.exercises.length === 0 ? (
                 <div className="workout-empty">
                   <Layers size={22} />
@@ -681,11 +1234,17 @@ export default function WorkoutPrograms({
                   <article key={exercise.id} className="workout-card">
                     <div className="workout-card-top">
                       <h3>{exercise.exercise_name}</h3>
-                      <small className="workout-muted">
-                        {t('Отдых {time}', {
-                          time: formatRestSeconds(exercise.rest_seconds, formatNumber, t),
-                        })}
-                      </small>
+                      <div className="workout-inline-actions">
+                        <small className="workout-muted">
+                          {t('Отдых {time}', {
+                            time: formatRestSeconds(exercise.rest_seconds, formatNumber, t),
+                          })}
+                        </small>
+                        <DeleteIconButton
+                          label={t('Удалить упражнение')}
+                          onClick={() => void handleDeleteScheduleExercise(exercise.id)}
+                        />
+                      </div>
                     </div>
                     {exercise.notes && <p className="workout-muted">{exercise.notes}</p>}
                     <div className="workout-sets-list">
@@ -694,9 +1253,13 @@ export default function WorkoutPrograms({
                           key={setItem.id}
                           setItem={setItem}
                           defaultRestSeconds={exercise.rest_seconds}
+                          onDelete={() => void handleDeleteScheduleSet(exercise.id, setItem.id)}
                         />
                       ))}
                     </div>
+                    <AddPlannedSetForm
+                      onAdd={(input) => handleAddScheduleSet(exercise.id, input)}
+                    />
                   </article>
                 ))
               )}
@@ -708,6 +1271,33 @@ export default function WorkoutPrograms({
 
       {mode === 'templates' && selectedTemplateId === null && (
         <>
+          <div className="workout-toolbar-row">
+            <button
+              type="button"
+              className="primary-button compact"
+              disabled={!initData}
+              onClick={() => {
+                setActionError(null);
+                setTemplateFormMode('create');
+              }}
+            >
+              <Plus size={15} />
+              <span>{t('Новый шаблон')}</span>
+            </button>
+          </div>
+
+          {templateFormMode === 'create' && (
+            <TemplateForm
+              submitting={saveTemplateMutation.isPending}
+              error={actionError}
+              onSubmit={(input) => saveTemplateMutation.mutate(input)}
+              onCancel={() => {
+                setTemplateFormMode(null);
+                setActionError(null);
+              }}
+            />
+          )}
+
           {initData && templatesQuery.isLoading && (
             <p className="workout-loading">{t('Загружаем шаблоны…')}</p>
           )}
@@ -902,7 +1492,66 @@ export default function WorkoutPrograms({
                         : t('Начать из шаблона')}
                   </span>
                 </button>
+                <div className="workout-card-actions">
+                  <button
+                    type="button"
+                    className="secondary-button compact"
+                    onClick={() => {
+                      setActionError(null);
+                      setTemplateFormMode('edit');
+                    }}
+                  >
+                    <Pencil size={14} />
+                    <span>{t('Изменить')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="workout-danger-button compact"
+                    disabled={deleteTemplateMutation.isPending}
+                    onClick={() => deleteTemplateMutation.mutate(templateDetailQuery.data.id)}
+                  >
+                    <Trash2 size={14} />
+                    <span>{t('Удалить')}</span>
+                  </button>
+                </div>
               </article>
+
+              {templateFormMode === 'edit' && (
+                <TemplateForm
+                  initial={templateDetail}
+                  submitting={saveTemplateMutation.isPending}
+                  error={actionError}
+                  onSubmit={(input) => saveTemplateMutation.mutate(input)}
+                  onCancel={() => {
+                    setTemplateFormMode(null);
+                    setActionError(null);
+                  }}
+                />
+              )}
+
+              <div className="workout-toolbar-row">
+                <button
+                  type="button"
+                  className="secondary-button compact"
+                  onClick={() => setTemplatePickerOpen((v) => !v)}
+                >
+                  <Plus size={14} />
+                  <span>{t('Добавить упражнение')}</span>
+                </button>
+              </div>
+
+              {templatePickerOpen && (
+                <PlannedExercisePicker
+                  onSelect={handleAddTemplateExercise}
+                  onClose={() => setTemplatePickerOpen(false)}
+                />
+              )}
+
+              {actionError && templateFormMode === null && (
+                <div className="workout-error-banner" role="alert">
+                  <span>{actionError}</span>
+                </div>
+              )}
 
               {templateDetailQuery.data.exercises.length === 0 ? (
                 <div className="workout-empty">
@@ -914,11 +1563,17 @@ export default function WorkoutPrograms({
                   <article key={exercise.id} className="workout-card">
                     <div className="workout-card-top">
                       <h3>{exercise.exercise_name || t('Упражнение')}</h3>
-                      <small className="workout-muted">
-                        {t('Отдых {time}', {
-                          time: formatRestSeconds(exercise.rest_seconds, formatNumber, t),
-                        })}
-                      </small>
+                      <div className="workout-inline-actions">
+                        <small className="workout-muted">
+                          {t('Отдых {time}', {
+                            time: formatRestSeconds(exercise.rest_seconds, formatNumber, t),
+                          })}
+                        </small>
+                        <DeleteIconButton
+                          label={t('Удалить упражнение')}
+                          onClick={() => void handleDeleteTemplateExercise(exercise.id)}
+                        />
+                      </div>
                     </div>
                     {exercise.primary_muscle_groups.length > 0 && (
                       <div className="workout-tags">
@@ -936,9 +1591,13 @@ export default function WorkoutPrograms({
                           key={setItem.id}
                           setItem={setItem}
                           defaultRestSeconds={exercise.rest_seconds}
+                          onDelete={() => void handleDeleteTemplateSet(exercise.id, setItem.id)}
                         />
                       ))}
                     </div>
+                    <AddPlannedSetForm
+                      onAdd={(input) => handleAddTemplateSet(exercise.id, input)}
+                    />
                   </article>
                 ))
               )}
