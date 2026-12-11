@@ -371,9 +371,14 @@ def _normalize_type(declared: str) -> str:
     return value
 
 
+_PG_TYPE_CAST_RE = re.compile(
+    r"::(?:double\s+precision|character\s+varying|timestamp\s+with(?:out)?\s+time\s+zone|[a-z_]+)(?:\[\])?"
+)
+
+
 def _normalize_check(text: str) -> str:
     value = (text or "").lower()
-    value = re.sub(r"::[a-z ]+(?:\[\])?", "", value)
+    value = _PG_TYPE_CAST_RE.sub("", value)
     value = re.sub(
         r"([a-z_]+)\s*=\s*any\s*\(\s*\(*\s*array\[(.*?)\]\s*\)*\s*\)",
         lambda match: f"{match.group(1)} in ({match.group(2)})",
@@ -398,7 +403,7 @@ def _normalize_predicate(text):
     match = re.search(r"\bwhere\b(.*)$", value, re.DOTALL)
     if match:
         value = match.group(1)
-    value = re.sub(r"::[a-z ]+(?:\[\])?", "", value)
+    value = _PG_TYPE_CAST_RE.sub("", value)
     value = value.replace('"', "").replace("`", "")
     value = re.sub(r"\s+", "", value)
     value = value.replace("(", "").replace(")", "")
