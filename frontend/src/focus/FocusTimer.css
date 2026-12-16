@@ -8,7 +8,18 @@
   text-align: center;
 }
 
-.timer .segmented.modes { margin-bottom: 2px; }
+.timer .segmented.modes {
+  display: grid;
+  grid-template-columns: .75fr 1fr 1fr;
+  margin-bottom: 2px;
+}
+
+.timer .modes button {
+  min-height: 44px;
+  padding: 5px 3px;
+  white-space: normal;
+  line-height: 1.25;
+}
 
 .timer-mode {
   color: var(--muted);
@@ -89,6 +100,7 @@
 .timer-setting-row > label { color: var(--muted); }
 
 .timer-duration-field {
+  min-height: 40px;
   display: flex;
   align-items: center;
   gap: 4px;

@@ -81,6 +81,14 @@ export function useStartWorkoutSession({ onStarted }: UseStartWorkoutSessionOpti
     async (descriptor: StartDescriptor): Promise<SessionDetail | null> => {
       if (inFlightRef.current) return null;
 
+      const cachedActive = queryClient.getQueryData<SessionDetail | null>(
+        workoutKeys.sessions.active(),
+      );
+      if (cachedActive && cachedActive.status === 'in_progress') {
+        onStarted(cachedActive);
+        return cachedActive;
+      }
+
       const intentKey = computeIntentKey(descriptor);
       let clientId = intentKeysRef.current.get(intentKey);
       if (!clientId) {

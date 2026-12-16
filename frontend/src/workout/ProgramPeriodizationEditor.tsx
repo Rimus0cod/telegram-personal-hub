@@ -70,14 +70,16 @@ export function ProgramForm({
           <X size={16} />
         </button>
       </div>
-      <input
-        type="text"
-        maxLength={120}
-        value={name}
-        onChange={(e) => setName(e.target.value)}
-        placeholder={t('Название программы (например, Верх / Низ 4 недели)')}
-        required
-      />
+      <label className="workout-field-label">
+        <span>{t('Название программы (например, Верх / Низ 4 недели)')}</span>
+        <input
+          type="text"
+          maxLength={120}
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          required
+        />
+      </label>
       <div className="workout-builder-row">
         <label className="workout-field-label">
           <span>{t('Длительность (недель)')}</span>
@@ -94,13 +96,15 @@ export function ProgramForm({
           <input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} />
         </label>
       </div>
-      <input
-        type="text"
-        maxLength={40}
-        value={goal}
-        onChange={(e) => setGoal(e.target.value)}
-        placeholder={t('Цель (например, Гипертрофия, Сила)')}
-      />
+      <label className="workout-field-label">
+        <span>{t('Цель (например, Гипертрофия, Сила)')}</span>
+        <input
+          type="text"
+          maxLength={40}
+          value={goal}
+          onChange={(e) => setGoal(e.target.value)}
+        />
+      </label>
       <textarea
         rows={2}
         maxLength={4000}

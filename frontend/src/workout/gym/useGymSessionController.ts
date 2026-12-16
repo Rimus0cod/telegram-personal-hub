@@ -183,6 +183,7 @@ export function useGymSessionController({
     addSetStateByExercise: snapshot.addSetStateByExercise,
     deleteSetStateById: snapshot.deleteSetStateById,
     inFlightSetIds: snapshot.inFlightSetIds,
+    isDraftsHydrated: snapshot.isDraftsHydrated,
     updateSetFields,
     toggleSetCompleted,
     resolveConflict,

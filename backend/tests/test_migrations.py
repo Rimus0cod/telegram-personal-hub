@@ -3326,3 +3326,43 @@ def test_postgres_mid_migration_failure_rolls_back_ddl(postgres_schema):
         2: (2, 0, 7, 8, 9, 100, 100, 0, 7, 8, 9),
         3: (3, 0, 0, 0, 0, 100, 100, 0, 0, 0, 0),
     }
+
+
+def test_restore_predicate_check_rejects_broad_or_negated_predicates(postgres_schema):
+    """Exact predicate SQL from scripts/restore-postgres.sh accepts PG16 casts and rejects AND/OR/NOT."""
+    from sqlalchemy import text
+
+    _url, schema, engine = postgres_schema
+    _pg_exec(
+        engine,
+        schema,
+        "CREATE TABLE predicate_probe (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, status VARCHAR(16) NOT NULL)",
+    )
+    predicate_sql = (
+        "SELECT count(*) FROM pg_index i "
+        "JOIN pg_class c ON c.oid = i.indexrelid "
+        "JOIN pg_class t ON t.oid = i.indrelid "
+        "JOIN pg_namespace n ON n.oid = t.relnamespace "
+        "WHERE n.nspname = %s AND t.relname = 'predicate_probe' AND c.relname = %s "
+        "AND i.indisunique = true "
+        "AND regexp_replace(regexp_replace("
+        "lower(coalesce(substring(pg_get_indexdef(i.indexrelid) FROM '(?i)\\mwhere\\s+(.*)$'), '')), "
+        "'::(?:double\\s+precision|character\\s+varying|timestamp\\s+with(?:out)?\\s+time\\s+zone|[a-z_]+)(?:\\[\\])?', '', 'g'), "
+        "'[\\s()\"]', '', 'g') = 'status=''in_progress'''"
+    )
+
+    cases = [
+        ("ix_valid_plain", "CREATE UNIQUE INDEX ix_valid_plain ON predicate_probe (user_id) WHERE (status = 'in_progress')", 1),
+        ("ix_valid_cast", "CREATE UNIQUE INDEX ix_valid_cast ON predicate_probe (user_id) WHERE ((status)::character varying = 'in_progress'::text)", 1),
+        ("ix_invalid_and", "CREATE UNIQUE INDEX ix_invalid_and ON predicate_probe (user_id) WHERE (status = 'in_progress' AND user_id > 0)", 0),
+        ("ix_invalid_or", "CREATE UNIQUE INDEX ix_invalid_or ON predicate_probe (user_id) WHERE (status = 'in_progress' OR status = 'completed')", 0),
+        ("ix_invalid_not", "CREATE UNIQUE INDEX ix_invalid_not ON predicate_probe (user_id) WHERE (NOT (status = 'in_progress'))", 0),
+        ("ix_invalid_neq", "CREATE UNIQUE INDEX ix_invalid_neq ON predicate_probe (user_id) WHERE (status <> 'in_progress')", 0),
+        ("ix_invalid_unfiltered", "CREATE UNIQUE INDEX ix_invalid_unfiltered ON predicate_probe (user_id)", 0),
+    ]
+    with engine.begin() as conn:
+        conn.execute(text(f'SET LOCAL search_path TO "{schema}"'))
+        for idx_name, ddl, expected in cases:
+            conn.execute(text(ddl))
+            count = conn.exec_driver_sql(predicate_sql, (schema, idx_name)).scalar()
+            assert count == expected, f"{idx_name}: expected {expected}, got {count}"

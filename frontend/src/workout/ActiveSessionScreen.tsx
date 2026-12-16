@@ -81,8 +81,19 @@ export default function ActiveSessionScreen({
     onClosed: handleSessionClosed,
   });
   const gym = useGymSessionController({ session });
-  const restTimer = useRestTimer({ session });
   const effectiveSession = gym.effectiveSession;
+  const blockedCompletionSetIds = useMemo(
+    () =>
+      gym.validationBlocked
+        .filter((item) => item.localCompleted === true && item.currentServerSet?.completed !== true)
+        .map((item) => item.setId),
+    [gym.validationBlocked],
+  );
+  const restTimer = useRestTimer({
+    session: effectiveSession,
+    blockedSetIds: blockedCompletionSetIds,
+    isReady: gym.isDraftsHydrated,
+  });
   const systemExerciseIds = useSystemExerciseIds(
     effectiveSession.exercises.some(
       (ex) =>

@@ -29,11 +29,11 @@ body { margin: 0; background: var(--bg); color: var(--text); }
 button, input, textarea, select { font: inherit; }
 button { cursor: pointer; color: inherit; background: none; border: 0; }
 h1, h2, h3, p { margin: 0; }
-h1 { font-size: 24px; line-height: 1.15; letter-spacing: -.035em; }
+h1 { min-width: 0; overflow-wrap: anywhere; font-size: 24px; line-height: 1.15; letter-spacing: -.035em; }
 h2 { font-size: 16px; letter-spacing: -.02em; }
 small { color: var(--muted); }
 
-input:not([type='checkbox']):not([type='file']),
+input:where(:not([type='checkbox'], [type='file'])),
 textarea,
 select {
   width: 100%;
@@ -244,7 +244,7 @@ header {
 .home-weather b { display: block; font-size: 18px; }
 .home-weather small { display: block; margin-top: 2px; font-size: 12px; }
 .chevron { margin-left: auto; color: var(--muted); font-size: 22px; }
-.home-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 10px; }
+.home-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 10px; }
 .home-tile {
   display: flex;
   align-items: center;
@@ -256,8 +256,95 @@ header {
   text-align: left;
 }
 .home-tile > svg { flex: 0 0 auto; color: var(--accent-strong); }
-.home-tile b { display: block; font-size: 16px; }
+.home-tile b { display: block; overflow-wrap: anywhere; font-size: 16px; }
 .home-tile span { display: block; color: var(--muted); font-size: 11px; }
+
+.home-workout-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface);
+}
+.home-workout-card.active {
+  border-color: var(--accent);
+  background: linear-gradient(135deg, var(--accent-soft), var(--surface) 75%);
+}
+.home-workout-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.home-workout-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent-strong);
+}
+.home-workout-info b {
+  font-size: 15px;
+  overflow-wrap: anywhere;
+}
+.home-workout-info small {
+  font-size: 12px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.home-workout-card > button {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.home-workout-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--danger, #e53935);
+  background: var(--surface);
+  font-size: 13px;
+}
+.home-shortcut-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px dashed var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--accent-strong);
+  font-size: 13px;
+  font-weight: 600;
+}
+.home-shortcut-popover-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+@media (max-width: 360px) {
+  .home-workout-card {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .home-workout-card > button {
+    justify-content: center;
+  }
+}
 
 /* Tasks */
 .task-form { display: flex; gap: 8px; margin: 0 0 10px; }
@@ -334,6 +421,8 @@ header {
   background: var(--surface);
   color: var(--muted);
 }
+.search:focus-within, .nutrition-search:focus-within, .timer-duration-field:focus-within,
+.planner-task-form:focus-within { border-color: var(--accent); }
 .search input { flex: 1; min-width: 0; min-height: 0; padding: 0; border: 0; background: transparent; }
 .clear-search { display: grid; place-items: center; padding: 2px; color: var(--muted); }
 .notes-list { display: grid; margin-top: 6px; }

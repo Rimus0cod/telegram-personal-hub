@@ -343,7 +343,7 @@ export default function WorkoutOverview({
             maxLength={120}
             value={freeName}
             onChange={(event) => setFreeName(event.target.value)}
-            placeholder={t('Название тренировки (необязательно)')}
+            placeholder={t('Название')}
             aria-label={t('Название тренировки (необязательно)')}
             disabled={!initData || Boolean(activeSession) || startWorkout.isStarting}
           />

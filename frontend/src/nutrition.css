@@ -184,7 +184,7 @@
 .sheet-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 14px 15px 8px; }
 .sheet-head b { display: block; font-size: 16px; }
 .sheet-head small { display: block; margin-top: 1px; font-size: 10px; }
-.sheet-body { display: grid; flex: 1 1 auto; min-height: 0; gap: 9px; overflow: auto; overscroll-behavior: contain; padding: 0 15px 12px; }
+.sheet-body { display: grid; grid-auto-rows: max-content; flex: 1 1 auto; min-height: 0; gap: 9px; overflow: auto; overscroll-behavior: contain; padding: 0 15px 12px; }
 .sheet-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; padding: 9px 15px calc(11px + env(safe-area-inset-bottom)); border-top: 1px solid var(--border); background: var(--surface); }
 .sheet-actions .secondary-button { min-width: 0; min-height: 42px; padding-inline: 8px; font-size: 11px; line-height: 1.2; overflow-wrap: anywhere; }
 .sheet-actions .secondary-button:last-child { grid-column: 1 / -1; }
@@ -215,6 +215,7 @@
 .meal-type-chips, .food-categories { display: flex; gap: 5px; overflow-x: auto; scrollbar-width: none; }
 .meal-type-chips::-webkit-scrollbar, .food-categories::-webkit-scrollbar { display: none; }
 .meal-type-chips button, .food-categories button {
+  min-height: 34px;
   flex: 0 0 auto;
   padding: 5px 9px;
   border: 1px solid var(--border);
@@ -229,6 +230,9 @@
   background: var(--accent-soft);
   color: var(--accent-strong);
   font-weight: 700;
+}
+@media (max-height: 480px) {
+  .food-sheet .nutrition-search { position: static; }
 }
 .food-results { display: grid; min-height: 120px; }
 .food-results > button {
@@ -265,7 +269,7 @@
 .food-preview b { font-size: 12px; overflow-wrap: anywhere; }
 .food-preview small { font-size: 10px; }
 .food-preview > label { display: flex; align-items: center; gap: 2px; color: var(--muted); font-size: 10px; }
-.food-preview > label input { width: 54px; min-height: 32px; padding: 3px; text-align: center; }
+.food-preview > label input { width: 68px; min-height: 40px; font-size: 14px; padding: 3px; text-align: center; }
 .preview-macros { display: flex; flex-wrap: wrap; gap: 7px; grid-column: span 2; color: var(--muted); font-size: 10px; }
 .serving-chips { display: flex; flex-wrap: wrap; gap: 5px; grid-column: span 2; }
 .serving-chips button { min-height: 28px; padding: 3px 9px; border: 1px solid var(--border); border-radius: 999px; background: transparent; color: var(--muted); font-size: 10px; }
@@ -291,8 +295,8 @@
   font-size: 10px;
 }
 .ingredient-options > button small { margin-left: auto; color: var(--muted); font-size: 8px; white-space: nowrap; }
-.custom-food { display: flex; grid-column: span 2; gap: 4px; }
-.custom-food input:first-child { flex: 1; }
+.custom-food { display: flex; grid-column: 1 / -1; gap: 4px; }
+.custom-food input:first-child { flex: 1; min-width: 0; }
 .custom-food input:nth-child(2) { width: 62px; flex: 0 0 62px; }
 .custom-food button { display: grid; place-items: center; width: 36px; flex: 0 0 36px; border-radius: 7px; background: var(--accent-soft); color: var(--accent-strong); }
 .selected-ingredients { display: grid; gap: 4px; max-height: 150px; overflow: auto; padding-top: 6px; border-top: 1px solid var(--border); }

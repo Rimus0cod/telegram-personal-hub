@@ -164,6 +164,7 @@ export interface GymControllerSnapshot {
   addSetStateByExercise: Record<number, AddSetExerciseState>;
   deleteSetStateById: Record<number, DeleteSetState>;
   inFlightSetIds: number[];
+  isDraftsHydrated: boolean;
 }
 
 export interface GymSessionControllerOptions {
@@ -1868,6 +1869,7 @@ export class GymSessionController {
       addSetStateByExercise,
       deleteSetStateById,
       inFlightSetIds,
+      isDraftsHydrated: this.hydrated && this.coordinator.idbDraftsHydrated,
     };
     return this.snapshotCache;
   };
@@ -2189,7 +2191,7 @@ export class GymSessionController {
       }
     }
 
-    if (changed) {
+    if (changed || !wasHydrated) {
       this.emit();
     }
     this.pump();

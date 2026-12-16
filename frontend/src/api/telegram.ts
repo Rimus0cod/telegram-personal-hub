@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 export interface TelegramWebAppUser {
   id?: number;
@@ -17,6 +17,8 @@ export interface TelegramBackButton {
   offClick?: (cb: () => void) => void;
 }
 
+export type TelegramHomeScreenStatus = 'unsupported' | 'unknown' | 'added' | 'missed';
+
 export interface TelegramWebApp {
   initData?: string;
   initDataUnsafe?: {
@@ -26,6 +28,11 @@ export interface TelegramWebApp {
   expand?: () => void;
   showConfirm?: (message: string, callback: (confirmed: boolean) => void) => void;
   BackButton?: TelegramBackButton;
+  isVersionAtLeast?: (version: string) => boolean;
+  addToHomeScreen?: () => void;
+  checkHomeScreenStatus?: (callback?: (status: TelegramHomeScreenStatus) => void) => void;
+  onEvent?: (eventType: string, callback: () => void) => void;
+  offEvent?: (eventType: string, callback: () => void) => void;
 }
 
 export function getTelegramWebApp(): TelegramWebApp | undefined {
@@ -93,4 +100,78 @@ export function useTelegramBackButton(visible: boolean, onBack: () => void): voi
       }
     };
   }, [visible]);
+}
+
+export interface UseTelegramHomeScreenResult {
+  canAdd: boolean;
+  status: TelegramHomeScreenStatus;
+  addToHomeScreen: () => void;
+}
+
+export function useTelegramHomeScreen(): UseTelegramHomeScreenResult {
+  const webApp = getTelegramWebApp();
+  const versionSupported =
+    typeof webApp?.isVersionAtLeast === 'function' ? webApp.isVersionAtLeast('8.0') : true;
+  const canAdd = typeof webApp?.addToHomeScreen === 'function' && versionSupported;
+  const [status, setStatus] = useState<TelegramHomeScreenStatus>(() =>
+    canAdd ? 'unknown' : 'unsupported',
+  );
+
+  useEffect(() => {
+    const app = getTelegramWebApp();
+    if (
+      !app ||
+      typeof app.addToHomeScreen !== 'function' ||
+      (typeof app.isVersionAtLeast === 'function' && !app.isVersionAtLeast('8.0'))
+    ) {
+      setStatus('unsupported');
+      return;
+    }
+    try {
+      app.checkHomeScreenStatus?.((nextStatus) => {
+        if (
+          nextStatus === 'unsupported' ||
+          nextStatus === 'unknown' ||
+          nextStatus === 'added' ||
+          nextStatus === 'missed'
+        ) {
+          setStatus(nextStatus);
+        }
+      });
+    } catch {
+      setStatus('unsupported');
+      return;
+    }
+
+    const handleAdded = () => {
+      setStatus('added');
+    };
+    try {
+      app.onEvent?.('homeScreenAdded', handleAdded);
+    } catch {
+      // Ignore bridge errors.
+    }
+    return () => {
+      try {
+        app.offEvent?.('homeScreenAdded', handleAdded);
+      } catch {
+        // Ignore bridge errors during cleanup.
+      }
+    };
+  }, []);
+
+  const addToHomeScreen = useCallback(() => {
+    try {
+      const app = getTelegramWebApp();
+      if (!app || typeof app.addToHomeScreen !== 'function') {
+        setStatus('unsupported');
+        return;
+      }
+      app.addToHomeScreen();
+    } catch {
+      setStatus('unsupported');
+    }
+  }, []);
+
+  return { canAdd: canAdd && status !== 'unsupported', status, addToHomeScreen };
 }

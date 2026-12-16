@@ -14,6 +14,8 @@ import {
 
 export interface UseRestTimerOptions {
   session: SessionDetail;
+  blockedSetIds?: number[];
+  isReady?: boolean;
   storage?: StorageLike | null;
 }
 
@@ -30,17 +32,66 @@ export interface RestTimerViewState {
 }
 
 function buildCompletionKey(setItem: SessionSet): string {
-  return `${setItem.id}:${setItem.completed_at ?? '1'}`;
+  return String(setItem.id);
 }
 
-function buildCompletedMap(session: SessionDetail): Map<number, boolean> {
+function isSetKeyMatch(key: string, setId: number): boolean {
+  return key === String(setId) || key.startsWith(`${setId}:`);
+}
+
+function parseSetIdFromKey(key: string): number | null {
+  const head = key.split(':')[0];
+  const parsed = Number(head);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+function buildCompletedMap(
+  session: SessionDetail,
+  blockedSetIds: ReadonlySet<number>,
+): Map<number, boolean> {
   const map = new Map<number, boolean>();
   for (const exercise of session.exercises) {
     for (const setItem of exercise.sets) {
-      map.set(setItem.id, setItem.completed);
+      map.set(setItem.id, setItem.completed && !blockedSetIds.has(setItem.id));
     }
   }
   return map;
+}
+
+function reconcileLoadedState(
+  loaded: PersistedRestTimerState,
+  session: SessionDetail,
+  blockedSetIds: ReadonlySet<number>,
+  now: number,
+): PersistedRestTimerState {
+  const normalized = normalizeLoadedState(loaded, now);
+  const completedMap = buildCompletedMap(session, blockedSetIds);
+  const prunedKeys = normalized.triggeredSetKeys.filter((key) => {
+    const id = parseSetIdFromKey(key);
+    return id !== null && completedMap.get(id) === true;
+  });
+  const keysChanged = prunedKeys.length !== normalized.triggeredSetKeys.length;
+
+  if (
+    normalized.setId !== null &&
+    completedMap.get(normalized.setId) !== true &&
+    (normalized.status === 'running' || normalized.status === 'paused')
+  ) {
+    return {
+      ...createIdleRestTimerState(normalized.sessionId),
+      triggeredSetKeys: prunedKeys,
+      updatedAt: now,
+    };
+  }
+
+  if (keysChanged) {
+    return {
+      ...normalized,
+      triggeredSetKeys: prunedKeys,
+      updatedAt: now,
+    };
+  }
+  return normalized;
 }
 
 function normalizeLoadedState(
@@ -85,8 +136,11 @@ export function formatRestCountdown(totalSeconds: number): string {
 
 export function useRestTimer({
   session,
+  blockedSetIds = [],
+  isReady = true,
   storage = getDefaultStorage(),
 }: UseRestTimerOptions) {
+  const blockedSet = new Set(blockedSetIds);
   const [initialLoad] = useState(() => {
     const settings = loadRestTimerSettings(storage);
     const state = loadRestTimerState(session.id, storage);
@@ -102,7 +156,8 @@ export function useRestTimer({
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
   const sessionIdRef = useRef<number>(session.id);
-  const prevCompletedRef = useRef<Map<number, boolean>>(buildCompletedMap(session));
+  const reconciledSessionIdRef = useRef<number | null>(null);
+  const prevCompletedRef = useRef<Map<number, boolean>>(buildCompletedMap(session, blockedSet));
 
   const persistState = useCallback(
     (next: PersistedRestTimerState) => {
@@ -116,7 +171,9 @@ export function useRestTimer({
   useEffect(() => {
     if (sessionIdRef.current !== session.id) {
       sessionIdRef.current = session.id;
-      prevCompletedRef.current = buildCompletedMap(session);
+      reconciledSessionIdRef.current = null;
+      const currentBlocked = new Set(blockedSetIds);
+      prevCompletedRef.current = buildCompletedMap(session, currentBlocked);
       const res = loadRestTimerState(session.id, storage);
       const normalized = normalizeLoadedState(res.value, Date.now());
       setTimerState(normalized);
@@ -126,11 +183,30 @@ export function useRestTimer({
         persistState(normalized);
       }
     }
-  }, [persistState, session, storage]);
+  }, [blockedSetIds, persistState, session, storage]);
 
-  // Detect real server-confirmed false -> true completion transitions.
+  // Reconcile persisted timer once drafts are hydrated, and detect live completion transitions.
   useEffect(() => {
     if (sessionIdRef.current !== session.id) return;
+
+    const currentBlocked = new Set(blockedSetIds);
+    if (isReady && reconciledSessionIdRef.current !== session.id) {
+      reconciledSessionIdRef.current = session.id;
+      prevCompletedRef.current = buildCompletedMap(session, currentBlocked);
+      setTimerState((current) => {
+        if (current.sessionId !== session.id) return current;
+        const reconciled = reconcileLoadedState(current, session, currentBlocked, Date.now());
+        if (
+          reconciled.status !== current.status ||
+          reconciled.triggeredSetKeys.length !== current.triggeredSetKeys.length
+        ) {
+          persistState(reconciled);
+          return reconciled;
+        }
+        return current;
+      });
+      return;
+    }
 
     const prevMap = prevCompletedRef.current;
     const nextMap = new Map<number, boolean>();
@@ -139,11 +215,13 @@ export function useRestTimer({
 
     for (const exercise of session.exercises) {
       for (const setItem of exercise.sets) {
-        nextMap.set(setItem.id, setItem.completed);
+        const isBlocked = currentBlocked.has(setItem.id);
+        const effectiveCompleted = setItem.completed && !isBlocked;
+        nextMap.set(setItem.id, effectiveCompleted);
         const wasCompleted = prevMap.get(setItem.id);
-        if (wasCompleted === false && setItem.completed === true) {
+        if (wasCompleted === false && effectiveCompleted === true) {
           newlyCompleted.push({ setItem, exerciseName: exercise.exercise_name });
-        } else if (wasCompleted === true && setItem.completed === false) {
+        } else if (wasCompleted === true && effectiveCompleted === false) {
           newlyUncompletedSetIds.push(setItem.id);
         }
       }
@@ -159,21 +237,32 @@ export function useRestTimer({
 
       let nextKeys = [...current.triggeredSetKeys];
       let keysChanged = false;
+      let shouldResetActiveTimer = false;
 
       if (newlyUncompletedSetIds.length > 0) {
         const filtered = nextKeys.filter(
-          (key) => !newlyUncompletedSetIds.some((id) => key.startsWith(`${id}:`)),
+          (key) => !newlyUncompletedSetIds.some((id) => isSetKeyMatch(key, id)),
         );
         if (filtered.length !== nextKeys.length) {
           nextKeys = filtered;
           keysChanged = true;
+        }
+        if (
+          current.setId !== null &&
+          newlyUncompletedSetIds.includes(current.setId) &&
+          (current.status === 'running' || current.status === 'paused')
+        ) {
+          shouldResetActiveTimer = true;
         }
       }
 
       let candidate: { setItem: SessionSet; exerciseName: string; key: string } | null = null;
       for (const entry of newlyCompleted) {
         const key = buildCompletionKey(entry.setItem);
-        if (!nextKeys.includes(key)) {
+        const alreadyTriggered = nextKeys.some((existing) =>
+          isSetKeyMatch(existing, entry.setItem.id),
+        );
+        if (!alreadyTriggered) {
           nextKeys.push(key);
           keysChanged = true;
           if (!candidate) {
@@ -182,9 +271,19 @@ export function useRestTimer({
         }
       }
 
-      if (!keysChanged) return current;
+      if (!keysChanged && !shouldResetActiveTimer) return current;
 
       const now = Date.now();
+      if (shouldResetActiveTimer) {
+        const idle: PersistedRestTimerState = {
+          ...createIdleRestTimerState(current.sessionId),
+          triggeredSetKeys: nextKeys,
+          updatedAt: now,
+        };
+        persistState(idle);
+        return idle;
+      }
+
       const isActive = current.status === 'running' || current.status === 'paused';
       if (candidate && !isActive) {
         const duration = resolveRestDurationSeconds(
@@ -219,7 +318,7 @@ export function useRestTimer({
       persistState(updated);
       return updated;
     });
-  }, [defaultRestSeconds, persistState, session]);
+  }, [blockedSetIds, defaultRestSeconds, isReady, persistState, session]);
 
   // Display tick + background/visibility wakeup recalculation from deadlineAt.
   useEffect(() => {

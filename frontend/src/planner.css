@@ -1,6 +1,7 @@
 .planner { display:grid; gap:16px; }
 .planner-week-head,.planner-day-title,.daily-journal-head,.daily-journal-footer { display:flex; align-items:center; justify-content:space-between; gap:12px; }
-.planner-week-head h2 { margin-top:4px; text-transform:capitalize; font-size:18px; }
+.planner-week-head h2 { margin-top:4px; font-size:clamp(15px, 4.6vw, 18px); text-wrap:balance; }
+.planner-week-head h2::first-letter { text-transform:uppercase; }
 .planner-eyebrow,.daily-journal-head span { display:flex; align-items:center; gap:7px; color:var(--accent-strong); font-size:11px; font-weight:800; letter-spacing:.08em; text-transform:uppercase; }
 .planner-week-controls { display:flex; align-items:center; gap:4px; }
 .planner-week-controls button { display:grid; place-items:center; min-width:36px; min-height:36px; padding:0 9px; border:1px solid var(--border); border-radius:10px; background:var(--surface); color:var(--muted); font-size:11px; font-weight:700; }
@@ -68,5 +69,10 @@
 .daily-journal-preview ul,.daily-journal-preview ol { padding-left:20px; }
 .daily-journal-preview table { display:block; max-width:100%; overflow:auto; border-collapse:collapse; }
 .daily-journal-preview th,.daily-journal-preview td { padding:5px 8px; border:1px solid var(--border); }
+@media(max-width:355px) {
+  .planner-week-head { gap:6px; }
+  .planner-week-controls button { padding-inline:5px; }
+  .planner-tags-input input { padding-inline:2px; }
+}
 @media(max-width:380px) { .planner-week { gap:4px; }.planner-day { min-height:62px; border-radius:11px; }.planner-day small { font-size:9px; }.planner-fields { gap:4px; }.planner-fields label:first-child { flex-basis:105px; }.planner-fields > button { flex-basis:32px; width:32px; height:34px; } }
 @media(min-width:760px) { .planner { gap:20px; }.planner-day { min-height:76px; }.planner-task-form,.daily-journal { padding:16px; }.planner-task { padding:14px 4px; } }

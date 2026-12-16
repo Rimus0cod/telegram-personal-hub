@@ -47,9 +47,23 @@ export default function GymSyncBanners({
   onRetryClose,
 }: GymSyncBannersProps) {
   const { t, formatNumber } = useI18n();
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true,
+  );
   const [remainingSeconds, setRemainingSeconds] = useState<number>(() =>
     pausedUntilMs !== null ? Math.max(0, Math.ceil((pausedUntilMs - Date.now()) / 1000)) : 0,
   );
+
+  useEffect(() => {
+    const handleOnline = () => setIsOnline(true);
+    const handleOffline = () => setIsOnline(false);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
 
   useEffect(() => {
     if (!isRateLimited || pausedUntilMs === null) {
@@ -68,6 +82,24 @@ export default function GymSyncBanners({
 
   return (
     <div className="gym-banners">
+      {!isOnline && (
+        <div className="workout-info-banner" role="status">
+          <p>
+            {!isPersisted
+              ? t(
+                  'Нет подключения к интернету. Локальное хранилище недоступно — не закрывайте приложение до восстановления связи.',
+                )
+              : retryMetadataHealth !== 'healthy' || isRateLimited
+                ? t(
+                    'Нет подключения к интернету. Изменения сохраняются на устройстве, но автоматическая синхронизация приостановлена.',
+                  )
+                : t(
+                    'Нет подключения к интернету. Изменения сохраняются на устройстве и синхронизируются автоматически.',
+                  )}
+          </p>
+        </div>
+      )}
+
       {retryMetadataHealth === 'retry_metadata_unrecoverable' && (
         <div className="workout-error-box" role="alert">
           <p>

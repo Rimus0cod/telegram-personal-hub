@@ -439,7 +439,7 @@ EOF
         if [ "$unique" = "1" ]; then unique_clause="i.indisunique = true"; fi
         predicate_clause=""
         if [ "$predicate" != "-" ]; then
-            predicate_clause="AND lower(regexp_replace(regexp_replace(pg_get_indexdef(i.indexrelid), '\\s', '', 'g'), '[()]', '', 'g')) LIKE '%where%status=%in_progress%'"
+            predicate_clause="AND regexp_replace(regexp_replace(lower(coalesce(substring(pg_get_indexdef(i.indexrelid) FROM '(?i)\\mwhere\\s+(.*)\$'), '')), '::(?:double\\s+precision|character\\s+varying|timestamp\\s+with(?:out)?\\s+time\\s+zone|[a-z_]+)(?:\\[\\])?', '', 'g'), '[\\s()\"]', '', 'g') = 'status=''in_progress'''"
         fi
         present="$(psql --dbname="$target" --tuples-only --no-align \
             --command="SELECT count(*) FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid JOIN pg_class t ON t.oid=i.indrelid WHERE t.relname='$table' AND c.relname='$index' AND $unique_clause AND lower(regexp_replace(pg_get_indexdef(i.indexrelid), '\\s', '', 'g')) LIKE '%($columns)%' $predicate_clause" \

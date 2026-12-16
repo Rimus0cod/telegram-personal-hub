@@ -1,6 +1,7 @@
 import '@testing-library/jest-dom/vitest';
+import { useEffect, useState } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n-provider';
 import ActiveSessionScreen from '../ActiveSessionScreen';
@@ -175,21 +176,36 @@ describe('Workout 1.0.3b.4.4 — Rest Timer', () => {
     rerender({ session: { ...completed2 } });
     expect(result.current.remainingSeconds).toBe(45);
 
-    // Uncomplete does not start or reset timer.
-    const uncompleted = makeSession({
+    // Uncompleting another set (#2) does not reset the running timer for set #1.
+    const uncompletedOther = makeSession({
+      exercises: [
+        {
+          ...initial.exercises[0],
+          sets: [
+            completed1.exercises[0].sets[0],
+            makeSet({ id: 102, set_number: 2, rest_seconds: null, completed: false }),
+          ],
+        },
+      ],
+    });
+    rerender({ session: uncompletedOther });
+    expect(result.current.status).toBe('running');
+    expect(result.current.remainingSeconds).toBe(45);
+
+    // Uncompleting the set that started the timer (#1) cancels the active rest timer.
+    const uncompletedTimerSet = makeSession({
       exercises: [
         {
           ...initial.exercises[0],
           sets: [
             makeSet({ id: 101, set_number: 1, rest_seconds: 60, completed: false }),
-            completed2.exercises[0].sets[1],
+            makeSet({ id: 102, set_number: 2, rest_seconds: null, completed: false }),
           ],
         },
       ],
     });
-    rerender({ session: uncompleted });
-    expect(result.current.status).toBe('running');
-    expect(result.current.remainingSeconds).toBe(45);
+    rerender({ session: uncompletedTimerSet });
+    expect(result.current.status).toBe('idle');
   });
 
   it('supports Pause, Resume, Skip, deadline completion, and background visibilitychange wakeup', () => {
@@ -551,5 +567,381 @@ describe('Workout 1.0.3b.4.4 — Rest Timer', () => {
       expect(screen.getByLabelText(/Таймер|Rest timer/i)).toHaveTextContent(expectedText);
       cleanup();
     }
+  });
+
+  it('starts immediately on optimistic Complete before server responds, does not restart on server confirmation, and cancels if 422 blocks the set', async () => {
+    vi.useRealTimers();
+    const session = makeSession();
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClient.setQueryData(workoutKeys.sessions.active(), session);
+
+    let resolveSlowComplete: ((res: Response) => void) | null = null;
+    let completeCalls = 0;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (url.endsWith('/previous-results')) {
+        return Promise.resolve(jsonResponse({ session_id: 50, items: [] }));
+      }
+      if (url.endsWith('/sets/101/complete') && method === 'POST') {
+        completeCalls += 1;
+        if (completeCalls === 1) {
+          return new Promise<Response>((resolve) => {
+            resolveSlowComplete = resolve;
+          });
+        }
+        return Promise.resolve(jsonResponse({ detail: 'Validation error' }, 422));
+      }
+      return Promise.resolve(jsonResponse({}));
+    });
+
+    function TestHarness() {
+      const [currentSession, setCurrentSession] = useState<SessionDetail>(() => session);
+      useEffect(() => {
+        return queryClient.getQueryCache().subscribe(() => {
+          const next = queryClient.getQueryData<SessionDetail>(workoutKeys.sessions.active());
+          if (next) setCurrentSession(next);
+        });
+      }, []);
+      return <ActiveSessionScreen session={currentSession} onBack={vi.fn()} onClosed={vi.fn()} />;
+    }
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <I18nProvider initial="ru">
+          <TestHarness />
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+
+    // 1. Optimistic Complete starts timer IMMEDIATELY while slow network request is still pending.
+    fireEvent.click(screen.getByRole('button', { name: 'Отметить подход #1 выполненным' }));
+    expect(screen.getByRole('timer')).toBeInTheDocument();
+    expect(screen.getByText('1:00')).toBeInTheDocument();
+
+    // 2. Server confirms with completed_at -> timer continues without restarting.
+    await act(async () => {
+      resolveSlowComplete?.(
+        jsonResponse(
+          makeSet({
+            id: 101,
+            set_number: 1,
+            rest_seconds: 60,
+            completed: true,
+            completed_at: '2026-12-10T12:00:05.000Z',
+          }),
+        ),
+      );
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    expect(screen.getByRole('timer')).toBeInTheDocument();
+
+    // 3. Complete set #2 when already idle after skip -> server returns 422 -> timer cancels back to idle.
+    fireEvent.click(screen.getByRole('button', { name: 'Пропустить отдых' }));
+    expect(screen.queryByRole('timer')).not.toBeInTheDocument();
+
+    // Trigger second set (id: 102) via another 422-mocked session on clean controller:
+    cleanup();
+    resetGymSessionControllersForTests();
+    localStorage.clear();
+    const qc2 = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const session2 = makeSession({ id: 51 });
+    qc2.setQueryData(workoutKeys.sessions.active(), session2);
+    render(
+      <QueryClientProvider client={qc2}>
+        <I18nProvider initial="ru">
+          <ActiveSessionScreen session={session2} onBack={vi.fn()} onClosed={vi.fn()} />
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Отметить подход #1 выполненным' }));
+    expect(screen.getByRole('timer')).toBeInTheDocument();
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    expect(screen.queryByRole('timer')).not.toBeInTheDocument();
+  });
+
+  it('preserves running rest timer when editing weight on an already-completed set fails with 422', async () => {
+    vi.useRealTimers();
+    const session = makeSession({
+      exercises: [
+        {
+          id: 10,
+          source_exercise_id: 1,
+          exercise_name: 'Жим лёжа',
+          sort_order: 1,
+          status: 'pending',
+          notes: null,
+          sets: [
+            makeSet({ id: 101, set_number: 1, rest_seconds: 60, completed: false }),
+            makeSet({ id: 102, set_number: 2, rest_seconds: null, completed: false }),
+          ],
+        },
+      ],
+    });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClient.setQueryData(workoutKeys.sessions.active(), session);
+
+    let completeResolved = false;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (url.endsWith('/previous-results')) {
+        return jsonResponse({ session_id: 50, items: [] });
+      }
+      if (url.endsWith('/sets/101/complete') && method === 'POST') {
+        completeResolved = true;
+        return jsonResponse(
+          makeSet({
+            id: 101,
+            set_number: 1,
+            rest_seconds: 60,
+            completed: true,
+            completed_at: '2026-12-10T12:00:00.000Z',
+          }),
+        );
+      }
+      if (url.endsWith('/sets/101') && method === 'PATCH') {
+        return jsonResponse({ detail: 'Invalid weight' }, 422);
+      }
+      return jsonResponse({});
+    });
+
+    function TestHarness() {
+      const [currentSession, setCurrentSession] = useState<SessionDetail>(() => session);
+      useEffect(() => {
+        return queryClient.getQueryCache().subscribe(() => {
+          const next = queryClient.getQueryData<SessionDetail>(workoutKeys.sessions.active());
+          if (next) setCurrentSession(next);
+        });
+      }, []);
+      return <ActiveSessionScreen session={currentSession} onBack={vi.fn()} onClosed={vi.fn()} />;
+    }
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <I18nProvider initial="ru">
+          <TestHarness />
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+
+    // 1. Complete set #1 -> timer starts and server confirms completion.
+    fireEvent.click(screen.getByRole('button', { name: 'Отметить подход #1 выполненным' }));
+    expect(screen.getByRole('timer')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(completeResolved).toBe(true);
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 30));
+    });
+
+    // 2. Edit weight on set #1 -> server returns 422 validation_blocked, but timer MUST stay running!
+    const weightInput = screen.getByLabelText('Фактический вес, подход #1');
+    fireEvent.focus(weightInput);
+    fireEvent.change(weightInput, { target: { value: '200' } });
+    await act(async () => {
+      fireEvent.blur(weightInput);
+      await new Promise((r) => setTimeout(r, 40));
+    });
+
+    await waitFor(
+      () => {
+        expect(screen.getAllByRole('button', { name: 'Повторить отправку' }).length).toBeGreaterThanOrEqual(1);
+      },
+      { timeout: 2500 },
+    );
+    expect(screen.getByRole('timer')).toBeInTheDocument();
+  });
+
+  it('prunes stale triggeredSetKeys on mount when set was uncompleted on another device, allowing re-completion to start timer', () => {
+    const now = Date.now();
+    saveRestTimerState({
+      version: 1,
+      sessionId: 50,
+      setId: 101,
+      setNumber: 1,
+      exerciseName: 'Жим лёжа',
+      status: 'idle',
+      durationSeconds: 0,
+      deadlineAt: null,
+      remainingMs: null,
+      triggeredSetKeys: ['101', '101:2026-12-10T11:50:00.000Z'],
+      updatedAt: now - 10_000,
+    });
+
+    // Server session now has set #1 uncompleted (e.g. uncompleted on another device).
+    const initial = makeSession();
+    const { result, rerender } = renderHook(
+      ({ session }) => useRestTimer({ session }),
+      { initialProps: { session: initial } },
+    );
+
+    expect(result.current.status).toBe('idle');
+    expect(loadRestTimerState(50).value.triggeredSetKeys).toEqual([]);
+
+    // Re-completing set #1 on this device MUST start the rest timer.
+    rerender({
+      session: makeSession({
+        exercises: [
+          {
+            ...initial.exercises[0],
+            sets: [
+              makeSet({ id: 101, set_number: 1, rest_seconds: 60, completed: true }),
+              initial.exercises[0].sets[1],
+            ],
+          },
+        ],
+      }),
+    });
+    expect(result.current.status).toBe('running');
+    expect(result.current.setId).toBe(101);
+  });
+
+  it('preserves running deadline, paused state, and skipped idle state across reload when completed set is still unsynced in local queue', async () => {
+    vi.useRealTimers();
+    const serverSession = makeSession({
+      id: 60,
+      exercises: [
+        {
+          id: 10,
+          source_exercise_id: 1,
+          exercise_name: 'Жим лёжа',
+          sort_order: 1,
+          status: 'pending',
+          notes: null,
+          sets: [
+            makeSet({ id: 101, set_number: 1, rest_seconds: 90, completed: false }),
+            makeSet({ id: 102, set_number: 2, rest_seconds: null, completed: false }),
+          ],
+        },
+      ],
+    });
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (url.endsWith('/previous-results')) {
+        return jsonResponse({ session_id: 60, items: [] });
+      }
+      if (url.endsWith('/sets/101/complete') && method === 'POST') {
+        return jsonResponse({ detail: 'Service unavailable' }, 503);
+      }
+      return jsonResponse({});
+    });
+
+    // 1. Complete set #1 while server fails 503 -> draft is persisted locally, timer starts (90s).
+    const qc1 = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    qc1.setQueryData(workoutKeys.sessions.active(), serverSession);
+    render(
+      <QueryClientProvider client={qc1}>
+        <I18nProvider initial="ru">
+          <ActiveSessionScreen session={serverSession} onBack={vi.fn()} onClosed={vi.fn()} />
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Отметить подход #1 выполненным' }));
+    expect(screen.getByRole('timer')).toHaveTextContent('1:30');
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    cleanup();
+
+    // Case A: Running timer with 85s remaining -> reload MUST keep ~1:25, NOT reset to 1:30.
+    resetGymSessionControllersForTests();
+    saveRestTimerState({
+      version: 1,
+      sessionId: 60,
+      setId: 101,
+      setNumber: 1,
+      exerciseName: 'Жим лёжа',
+      status: 'running',
+      durationSeconds: 90,
+      deadlineAt: Date.now() + 85_000,
+      remainingMs: null,
+      triggeredSetKeys: ['101'],
+      updatedAt: Date.now(),
+    });
+
+    const qc2 = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    qc2.setQueryData(workoutKeys.sessions.active(), serverSession);
+    render(
+      <QueryClientProvider client={qc2}>
+        <I18nProvider initial="ru">
+          <ActiveSessionScreen session={serverSession} onBack={vi.fn()} onClosed={vi.fn()} />
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+    await waitFor(() => {
+      expect(screen.getByRole('timer')).toBeInTheDocument();
+    });
+    const timerText = screen.getByRole('timer').textContent ?? '';
+    expect(timerText === '1:25' || timerText === '1:24').toBe(true);
+    cleanup();
+
+    // Case B: Paused timer (45s remaining) -> reload MUST stay paused at 0:45.
+    resetGymSessionControllersForTests();
+    saveRestTimerState({
+      version: 1,
+      sessionId: 60,
+      setId: 101,
+      setNumber: 1,
+      exerciseName: 'Жим лёжа',
+      status: 'paused',
+      durationSeconds: 90,
+      deadlineAt: null,
+      remainingMs: 45_000,
+      triggeredSetKeys: ['101'],
+      updatedAt: Date.now(),
+    });
+
+    const qc3 = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    qc3.setQueryData(workoutKeys.sessions.active(), serverSession);
+    render(
+      <QueryClientProvider client={qc3}>
+        <I18nProvider initial="ru">
+          <ActiveSessionScreen session={serverSession} onBack={vi.fn()} onClosed={vi.fn()} />
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+    await waitFor(() => {
+      expect(screen.getByRole('timer')).toHaveTextContent('0:45');
+    });
+    expect(screen.getByRole('button', { name: 'Продолжить таймер отдыха' })).toBeInTheDocument();
+    cleanup();
+
+    // Case C: Skipped timer (idle with triggeredSetKeys: ['101']) -> reload MUST stay idle.
+    resetGymSessionControllersForTests();
+    saveRestTimerState({
+      version: 1,
+      sessionId: 60,
+      setId: null,
+      setNumber: null,
+      exerciseName: null,
+      status: 'idle',
+      durationSeconds: 0,
+      deadlineAt: null,
+      remainingMs: null,
+      triggeredSetKeys: ['101'],
+      updatedAt: Date.now(),
+    });
+
+    const qc4 = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    qc4.setQueryData(workoutKeys.sessions.active(), serverSession);
+    render(
+      <QueryClientProvider client={qc4}>
+        <I18nProvider initial="ru">
+          <ActiveSessionScreen session={serverSession} onBack={vi.fn()} onClosed={vi.fn()} />
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    expect(screen.queryByRole('timer')).not.toBeInTheDocument();
   });
 });

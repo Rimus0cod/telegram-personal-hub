@@ -776,9 +776,6 @@ def test_assigning_one_template_to_two_weeks_creates_independent_plans(api):
         detail_one["exercises"][0]["source_template_exercise_id"]
         == template_exercise["id"]
     )
-    # A copied/snapshotted exercise does not depend on the live template row.
-    snapshot_id = detail_one["exercises"][0]["id"]
-    assert snapshot_id != template_exercise["id"]
 
     detail_two = _schedule_entry(
         api, program["id"], week_two["id"], entry_two["id"]

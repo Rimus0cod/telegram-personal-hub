@@ -1,6 +1,7 @@
 """Migration governance: frozen revisions, one head, one-shot service, lock."""
 
 import hashlib
+import importlib.util
 import json
 import os
 import subprocess
@@ -38,7 +39,7 @@ FROZEN_REVISIONS = {
     "0013_daily_planner.py": "746dafd68685cbe60da7e2b57afec52e553a4d0627fb730dc4db4b4db407be06",
     "0014_workout_foundation.py": "9447ae4ac9e682b50d8118225f9c32bb1eab3400fa9d5f3855f20f0db138990a",
     "0015_workout_weekly_snapshots.py": "7bc642b459385822d2e5907b68c57c896f4c5b19e72002485ef1a8ca644040d4",
-    "0016_workout_integrity.py": "77df9655676c276b9ef4b5028afcf6443ac2dce0c1977bb505728f569efb2617",
+    "0016_workout_integrity.py": "ce6e0ae39d582132782307b51776ce27bd0cd81df4b6c4e86dea9b479d1b5461",  # ebbcfea: PG16 multi-word type cast hotfix
     "0017_workout_sessions.py": "4ba19486bd442aa5b6a239f31d92ff17552b2c1ef2ae0a2446e61fc2a028c44c",
     "0018_session_integrity.py": "8493e5bd45109fc08484da59eff0b4b509acc277a14e24723cf4dbdb225ce8e4",
 }
@@ -210,3 +211,34 @@ def test_concurrent_migrations_serialize_on_postgres():
                 )
         finally:
             admin_engine.dispose()
+
+
+def test_0016_sql_normalizers_handle_postgres_multiword_casts():
+    migration_path = BACKEND_DIR / "alembic" / "versions" / "0016_workout_integrity.py"
+    spec = importlib.util.spec_from_file_location("m0016_workout_integrity", migration_path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    assert (
+        module._normalize_check(
+            "(status::character varying = ANY (ARRAY['active'::character varying, 'paused'::character varying]::text[]))"
+        )
+        == "statusin'active','paused'"
+    )
+    assert (
+        module._normalize_check("(actual_weight >= (0)::double precision)")
+        == "actual_weight>=0"
+    )
+    assert (
+        module._normalize_check(
+            "(started_at >= '2026-01-01'::timestamp without time zone)"
+        )
+        == "started_at>='2026-01-01'"
+    )
+    assert (
+        module._normalize_predicate(
+            "CREATE UNIQUE INDEX uq ON workout_programs (user_id) WHERE ((status)::character varying = 'active'::character varying)"
+        )
+        == "status='active'"
+    )

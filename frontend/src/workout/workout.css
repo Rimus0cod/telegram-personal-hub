@@ -414,6 +414,17 @@ main.workout-main-fullscreen {
   padding-bottom: calc(20px + env(safe-area-inset-bottom));
 }
 
+/* The strip owns the bottom inset only when the session has exercises. */
+main.workout-main-fullscreen:has(.gym-exercise-strip) {
+  padding-bottom: 0;
+}
+
+.workout-active-screen:has(.gym-exercise-strip) {
+  display: flex;
+  flex-direction: column;
+  min-height: calc(100dvh - env(safe-area-inset-top) - 16px);
+}
+
 .workout-active-card h1 {
   margin: 0;
   font-size: 18px;
@@ -553,6 +564,10 @@ main.workout-main-fullscreen {
   background: var(--surface);
   font-size: 13px;
   font-weight: 600;
+}
+
+@media (max-width: 415px) {
+  .workout-tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 @media (max-width: 380px) {
@@ -837,10 +852,17 @@ main.workout-main-fullscreen {
 }
 
 .gym-exercise-strip {
+  /* Reserve the actual strip height after both actions, including any scrollbar. */
+  order: 1;
+  margin-top: auto;
+  position: sticky;
+  bottom: 0;
+  left: auto;
+  transform: none;
   display: flex;
   gap: 8px;
   overflow-x: auto;
-  padding: 2px 0 6px;
+  padding: 6px 0 calc(6px + env(safe-area-inset-bottom));
   min-width: 0;
   width: 100%;
   max-width: 100%;
@@ -1175,11 +1197,16 @@ main.workout-main-fullscreen {
 
 .workout-builder-row {
   display: grid;
+  align-items: end;
   grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
   gap: 8px;
 }
 
+.workout-field-label input { min-width: 0; }
+.workout-field-label input[type="date"] { padding-inline: 6px; }
+
 .workout-field-label {
+  min-width: 0;
   display: grid;
   gap: 4px;
   font-size: 12px;

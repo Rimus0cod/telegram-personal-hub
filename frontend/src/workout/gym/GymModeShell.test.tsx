@@ -5,8 +5,10 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n-provider';
 import ActiveSessionScreen from '../ActiveSessionScreen';
+import { workoutKeys } from '../queryKeys';
 import type { SessionDetail, SessionSet } from '../types';
 import GymHeader from './GymHeader';
+import GymSyncBanners from './GymSyncBanners';
 import {
   getGymSessionController,
   resetGymSessionControllersForTests,
@@ -530,5 +532,158 @@ describe('Workout 1.0.3b.4.3.1 — Gym Mode Shell & Navigation', () => {
 
     rerender(<GymHeader {...baseProps} syncStatus="saved" isPersisted={true} />);
     expect(screen.getByRole('status')).toHaveTextContent('Сохранено');
+  });
+
+  it('shows offline banner on offline event, clears on online, and resolves multi-device conflicts (keep_local and discard_missing)', async () => {
+    const session = makeSession({
+      exercises: [
+        {
+          id: 10,
+          source_exercise_id: null,
+          exercise_name: 'Жим лёжа',
+          sort_order: 1,
+          status: 'pending',
+          notes: null,
+          sets: [
+            makeSet({ id: 201, set_number: 1, actual_weight: 80 }),
+            makeSet({ id: 202, set_number: 2, actual_weight: 80 }),
+          ],
+        },
+      ],
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    queryClient.setQueryData(workoutKeys.sessions.active(), session);
+
+    globalThis.fetch = vi.fn(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (url.endsWith('/previous-results')) {
+        return new Response(JSON.stringify({ session_id: 50, items: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/sets/201') && method === 'PATCH') {
+        return new Response(JSON.stringify(makeSet({ id: 201, actual_weight: 85 })), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    }) as typeof fetch;
+
+    renderScreen(session, { queryClient });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Offline event shows offline banner; online event clears it.
+    act(() => {
+      window.dispatchEvent(new Event('offline'));
+    });
+    expect(
+      screen.getByText(/Нет подключения к интернету\./),
+    ).toBeInTheDocument();
+
+    act(() => {
+      window.dispatchEvent(new Event('online'));
+    });
+    expect(
+      screen.queryByText(/Нет подключения к интернету\./),
+    ).not.toBeInTheDocument();
+
+    // Multi-device conflict: set 201 modified on another device, set 202 deleted on another device.
+    const controller = getGymSessionController({ sessionId: 50, queryClient });
+    await act(async () => {
+      controller.updateSetFields(201, { actual_weight: 85 });
+      controller.updateSetFields(202, { actual_weight: 90 });
+      controller.syncServerSession({
+        ...session,
+        exercises: [
+          {
+            ...session.exercises[0],
+            sets: [makeSet({ id: 201, set_number: 1, actual_weight: 92.5 })],
+          },
+        ],
+      });
+    });
+
+    expect(screen.getByRole('button', { name: 'Оставить моё' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Убрать удалённый' })).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Оставить моё' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Убрать удалённый' }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(screen.queryByRole('button', { name: 'Оставить моё' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Убрать удалённый' })).not.toBeInTheDocument();
+  });
+
+  it('switches offline banner copy when local storage persistence is unavailable (isPersisted=false)', () => {
+    const setItemSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('QuotaExceededError', 'QuotaExceededError');
+    });
+
+    const session = makeSession();
+    const { unmount } = renderScreen(session);
+    act(() => {
+      window.dispatchEvent(new Event('offline'));
+    });
+
+    // Trigger a local edit so persistence fails and isPersisted becomes false.
+    const weightInput = screen.getByLabelText('Фактический вес, подход #1');
+    fireEvent.change(weightInput, { target: { value: '82.5' } });
+
+    expect(
+      screen.getByText(/Локальное хранилище недоступно — не закрывайте приложение до восстановления связи\./),
+    ).toBeInTheDocument();
+
+    unmount();
+    setItemSpy.mockRestore();
+  });
+
+  it('shows paused-sync offline banner copy when offline and rate-limited', () => {
+    const { unmount } = render(
+      <I18nProvider initial="ru">
+        <GymSyncBanners
+          retryMetadataHealth="healthy"
+          unrecoverableAcknowledged={false}
+          isPersisted={true}
+          persistenceError={null}
+          isRateLimited={true}
+          pausedUntilMs={Date.now() + 30_000}
+          conflicts={[]}
+          validationBlocked={[]}
+          syncStatus="offline_queued"
+          pendingCount={1}
+          controlErrorMessage={null}
+          isBackBlocked={false}
+          onAcknowledgeUnrecoverable={() => true}
+          onRecoverRetryPersistence={async () => true}
+          onResolveConflict={vi.fn()}
+          onRetryValidationBlocked={vi.fn()}
+          onRetryAll={vi.fn()}
+          onRetryClose={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+
+    act(() => {
+      window.dispatchEvent(new Event('offline'));
+    });
+
+    expect(
+      screen.getByText(
+        /Нет подключения к интернету\. Изменения сохраняются на устройстве, но автоматическая синхронизация приостановлена\./,
+      ),
+    ).toBeInTheDocument();
+
+    unmount();
   });
 });

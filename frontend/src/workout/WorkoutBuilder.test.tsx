@@ -283,7 +283,7 @@ describe('Language toggle & Workout Builders', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Новая программа' }));
     fireEvent.change(
-      screen.getByPlaceholderText('Название программы (например, Верх / Низ 4 недели)'),
+      screen.getByLabelText('Название программы (например, Верх / Низ 4 недели)'),
       { target: { value: 'Верх / Низ' } },
     );
     fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
