@@ -12,7 +12,14 @@ export type RestTimerStatus = 'idle' | 'running' | 'paused' | 'completed';
 export interface PersistedRestTimerSettings {
   version: 1;
   defaultRestSeconds: number;
+  soundEnabled?: boolean;
+  vibrationEnabled?: boolean;
   updatedAt: number;
+}
+
+export interface RestTimerAlertSettings {
+  soundEnabled: boolean;
+  vibrationEnabled: boolean;
 }
 
 export interface PersistedRestTimerState {
@@ -122,10 +129,55 @@ export function saveRestTimerSettings(
   if (!storage) {
     return { ok: false, error: 'Локальное хранилище недоступно.' };
   }
+  const alerts = loadRestTimerAlertSettings(storage);
   const normalized = clampRestSeconds(defaultRestSeconds);
   const record: PersistedRestTimerSettings = {
     version: 1,
     defaultRestSeconds: normalized,
+    soundEnabled: alerts.soundEnabled,
+    vibrationEnabled: alerts.vibrationEnabled,
+    updatedAt: Date.now(),
+  };
+  try {
+    storage.setItem(REST_TIMER_SETTINGS_STORAGE_KEY, JSON.stringify(record));
+    return { ok: true, error: null };
+  } catch {
+    return { ok: false, error: 'Не удалось сохранить настройки таймера отдыха.' };
+  }
+}
+
+export function loadRestTimerAlertSettings(
+  storage: StorageLike | null = getDefaultStorage(),
+): RestTimerAlertSettings {
+  const fallback: RestTimerAlertSettings = { soundEnabled: true, vibrationEnabled: true };
+  if (!storage) return fallback;
+  try {
+    const raw = storage.getItem(REST_TIMER_SETTINGS_STORAGE_KEY);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw) as Partial<PersistedRestTimerSettings>;
+    return {
+      soundEnabled: typeof parsed.soundEnabled === 'boolean' ? parsed.soundEnabled : true,
+      vibrationEnabled:
+        typeof parsed.vibrationEnabled === 'boolean' ? parsed.vibrationEnabled : true,
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+export function saveRestTimerAlertSettings(
+  alerts: RestTimerAlertSettings,
+  storage: StorageLike | null = getDefaultStorage(),
+): { ok: boolean; error: string | null } {
+  if (!storage) {
+    return { ok: false, error: 'Локальное хранилище недоступно.' };
+  }
+  const current = loadRestTimerSettings(storage);
+  const record: PersistedRestTimerSettings = {
+    version: 1,
+    defaultRestSeconds: current.value,
+    soundEnabled: alerts.soundEnabled,
+    vibrationEnabled: alerts.vibrationEnabled,
     updatedAt: Date.now(),
   };
   try {

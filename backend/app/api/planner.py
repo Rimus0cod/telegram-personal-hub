@@ -1,6 +1,6 @@
 from datetime import date, datetime, timezone
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -22,6 +22,14 @@ def output(entry: DailyJournal | None, day: date):
         "content": entry.content if entry else "",
         "updated_at": entry.updated_at if entry else None,
     }
+
+
+@router.get("/days")
+def list_days(q: str = Query("", max_length=100), db: Session = Depends(get_db), user: User = Depends(current_user)):
+    rows = db.query(DailyJournal).filter(DailyJournal.user_id == user.id, DailyJournal.content != "")
+    if q:
+        rows = rows.filter(DailyJournal.content.ilike(f"%{q}%") | DailyJournal.day.contains(q))
+    return [output(row, date.fromisoformat(row.day)) for row in rows.order_by(DailyJournal.updated_at.desc())]
 
 
 @router.get("/days/{day}")

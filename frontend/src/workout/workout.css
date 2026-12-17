@@ -406,12 +406,12 @@
   min-width: 0;
   max-width: 100%;
   overflow-x: clip;
-  min-height: calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 32px);
+  min-height: calc(100dvh - var(--safe-top) - var(--safe-bottom) - 32px);
   align-content: start;
 }
 
 main.workout-main-fullscreen {
-  padding-bottom: calc(20px + env(safe-area-inset-bottom));
+  padding-bottom: calc(20px + var(--safe-bottom) + var(--ime-bottom));
 }
 
 /* The strip owns the bottom inset only when the session has exercises. */
@@ -422,7 +422,7 @@ main.workout-main-fullscreen:has(.gym-exercise-strip) {
 .workout-active-screen:has(.gym-exercise-strip) {
   display: flex;
   flex-direction: column;
-  min-height: calc(100dvh - env(safe-area-inset-top) - 16px);
+  min-height: calc(100dvh - var(--safe-top) - 16px);
 }
 
 .workout-active-card h1 {
@@ -518,7 +518,7 @@ main.workout-main-fullscreen:has(.gym-exercise-strip) {
   display: grid;
   align-items: end;
   justify-items: center;
-  padding: 16px 16px calc(16px + env(safe-area-inset-bottom));
+  padding: 16px 16px calc(16px + var(--safe-bottom) + var(--ime-bottom));
   background: rgba(15, 23, 42, 0.5);
   backdrop-filter: blur(4px);
 }
@@ -862,7 +862,7 @@ main.workout-main-fullscreen:has(.gym-exercise-strip) {
   display: flex;
   gap: 8px;
   overflow-x: auto;
-  padding: 6px 0 calc(6px + env(safe-area-inset-bottom));
+  padding: 6px 0 calc(6px + var(--safe-bottom));
   min-width: 0;
   width: 100%;
   max-width: 100%;
@@ -1312,3 +1312,11 @@ main.workout-main-fullscreen:has(.gym-exercise-strip) {
   display: grid;
   gap: 6px;
 }
+
+.gym-set-extra-toggle-row.gym-tools {display:flex;flex-wrap:wrap;justify-content:flex-start;gap:6px}
+.gym-tools .secondary-button.compact,.gym-adjust .secondary-button.compact {min-height:40px;font-size:12px;padding:6px 9px}
+.gym-adjust {display:grid;gap:8px;margin-top:8px}
+.gym-adjust > div {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px}
+.gym-adjust .secondary-button.compact {padding:4px 1px;font-variant-numeric:tabular-nums}
+.gym-adjust textarea {min-height:64px;resize:vertical;font-size:14px}
+@media (max-width:365px){.gym-adjust > div{grid-template-columns:repeat(2,minmax(0,1fr))}}

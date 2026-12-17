@@ -1,0 +1,12 @@
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent">
+    <ImageView android:id="@+id/widget_content"
+        android:layout_width="match_parent" android:layout_height="match_parent"
+        android:scaleType="fitXY" android:contentDescription="@string/app_name"/>
+    <TextView android:id="@+id/widget_settings" android:layout_gravity="top|end"
+        android:layout_width="44dp" android:layout_height="44dp"
+        android:contentDescription="Оформление виджета" />
+    <TextView android:id="@+id/widget_add" android:layout_gravity="bottom|end"
+        android:layout_width="48dp" android:layout_height="48dp"
+        android:contentDescription="Добавить еду" android:visibility="gone" />
+</FrameLayout>

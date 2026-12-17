@@ -1,12 +1,13 @@
+
 # Migration governance
 
 ## Current chain
 
 ```
-<base> -> 0001_initial -> 0002_add_last_city -> 0003_nutrition_schema -> 0004_focus_session_client_id (head)
+<base> -> 0001_initial -> 0002_add_last_city -> 0003_nutrition_schema -> 0004_focus_session_client_id -> … -> 0019_mobile_auth_sessions -> 0020_body_weights -> 0021_food_favorites (head)
 ```
 
-There is exactly one head (`0004_focus_session_client_id`) and no branches or
+There is exactly one head (`0021_food_favorites`) and no branches or
 cycles. The chain is covered by `backend/tests/test_migration_governance.py`.
 
 ## Immutability of published revisions

@@ -50,9 +50,6 @@ class Limit:
 CATEGORY_LIMITS: dict[str, Limit] = {
     "general": Limit(120, 60),
     "write": Limit(60, 60),
-    # Both weather endpoints share one bucket, so switching endpoints cannot
-    # bypass the Open-Meteo limit.
-    "weather": Limit(30, 60, fail_closed=True),
     # Barcode lookup and catalog search share the Open Food Facts bucket.
     "nutrition_external": Limit(30, 60, fail_closed=True),
     "catalog_search": Limit(20, 60, fail_closed=True),
@@ -138,15 +135,13 @@ def _bucket_key(user_id: int, category: str) -> str:
 def categories_for(path: str, method: str) -> list[str]:
     """Map a request to every bucket that must allow it."""
     categories = ["general"]
-    if path in ("/api/v1/weather", "/api/v1/weather/search"):
-        categories.append("weather")
-    elif path == "/api/v1/nutrition/catalog-search":
+    if path == "/api/v1/nutrition/catalog-search":
         categories.extend(("nutrition_external", "catalog_search"))
     elif path.startswith("/api/v1/nutrition/catalog/"):
         categories.extend(
             ("nutrition_external", "catalog_lookup_minute", "catalog_lookup_hour")
         )
-    if method.upper() in {"POST", "PATCH", "DELETE"}:
+    if method.upper() in {"POST", "PUT", "PATCH", "DELETE"}:
         categories.append("write")
     return categories
 

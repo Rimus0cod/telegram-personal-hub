@@ -90,6 +90,7 @@ services:
     environment:
       BOT_TOKEN: ${BOT_TOKEN:?Set BOT_TOKEN in .env}
       WEBAPP_URL: ${WEBAPP_URL:?WEBAPP_URL must be set}
+      BACKEND_INTERNAL_URL: http://backend:8000
     depends_on:
       backend: {condition: service_healthy}
   frontend:

@@ -6,7 +6,6 @@ import uuid
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import sessionmaker
 
-import app.api.weather as weather_api
 import app.main as main_module
 from app.api.nutrition import CatalogFoodInput, add_catalog_food
 from app.models.models import CommunityFood, User
@@ -204,76 +203,6 @@ def test_catalog_concurrent_insert_returns_409(api):
 
 
 # ---------------------------------------------------------------------------
-# M4: city length
-# ---------------------------------------------------------------------------
-
-
-class _FakeResponse:
-    is_error = False
-
-    def json(self):
-        return {"current": {"temperature_2m": 1}, "daily": {"time": []}}
-
-
-class _FakeAsyncClient:
-    def __init__(self, *args, **kwargs):
-        pass
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *args):
-        return False
-
-    async def get(self, *args, **kwargs):
-        return _FakeResponse()
-
-
-def test_city_maximum_length_is_accepted_with_coordinates(api, monkeypatch):
-    monkeypatch.setattr(weather_api.httpx, "AsyncClient", _FakeAsyncClient)
-    city = "Ж" * 120
-
-    response = api.client.get(
-        f"{PREFIX}/weather",
-        params={"city": city, "latitude": 50.45, "longitude": 30.52},
-    )
-
-    assert response.status_code == 200, response.text
-    api.db.refresh(api.user1)
-    assert api.user1.last_city == city
-    assert len(api.user1.last_city) == 120
-
-
-def test_city_over_limit_is_rejected_before_the_database(api, monkeypatch):
-    monkeypatch.setattr(weather_api.httpx, "AsyncClient", _FakeAsyncClient)
-    city = "Ж" * 121
-
-    with_coordinates = api.client.get(
-        f"{PREFIX}/weather",
-        params={"city": city, "latitude": 50.45, "longitude": 30.52},
-    )
-    without_coordinates = api.client.get(
-        f"{PREFIX}/weather", params={"city": city}
-    )
-
-    assert with_coordinates.status_code == 422, with_coordinates.text
-    assert without_coordinates.status_code == 422, without_coordinates.text
-    api.db.refresh(api.user1)
-    assert api.user1.last_city is None
-
-
-def test_city_at_limit_without_coordinates_does_not_500(api, monkeypatch):
-    monkeypatch.setattr(weather_api.httpx, "AsyncClient", _FakeAsyncClient)
-
-    response = api.client.get(
-        f"{PREFIX}/weather", params={"city": "Ж" * 120}
-    )
-
-    # The fake geocoder returns no results; the endpoint reports 404, not 500.
-    assert response.status_code == 404, response.text
-
-
-# ---------------------------------------------------------------------------
 # M5: healthcheck
 # ---------------------------------------------------------------------------
 
@@ -314,76 +243,6 @@ def test_health_reports_503_without_leaking_details(api, monkeypatch):
     assert "postgres" not in body
 
 
-# ---------------------------------------------------------------------------
-# Weather location source and reverse geocoding
-# ---------------------------------------------------------------------------
-
-
-def test_weather_coordinates_return_reverse_geocoded_city(api, monkeypatch):
-    async def reverse(latitude, longitude):
-        return "Test City"
-
-    monkeypatch.setattr(weather_api, "_reverse_geocode", reverse)
-    monkeypatch.setattr(weather_api.httpx, "AsyncClient", _FakeAsyncClient)
-
-    response = api.client.get(
-        f"{PREFIX}/weather", params={"latitude": 50.45, "longitude": 30.52}
-    )
-
-    assert response.status_code == 200, response.text
-    body = response.json()
-    assert body["city"] == "Test City"
-    assert body["location_source"] == "geolocation"
-    api.db.refresh(api.user1)
-    assert api.user1.last_city is None
-
-
-def test_weather_coordinates_fall_back_when_reverse_geocoding_fails(api, monkeypatch):
-    async def reverse(latitude, longitude):
-        return None
-
-    monkeypatch.setattr(weather_api, "_reverse_geocode", reverse)
-    monkeypatch.setattr(weather_api.httpx, "AsyncClient", _FakeAsyncClient)
-
-    response = api.client.get(
-        f"{PREFIX}/weather", params={"latitude": 50.45, "longitude": 30.52}
-    )
-
-    assert response.status_code == 200, response.text
-    assert response.json()["city"] == "Моё местоположение"
-    assert response.json()["location_source"] == "geolocation"
-
-
-def test_weather_manual_city_is_saved_and_marked_manual(api, monkeypatch):
-    async def geocode(name, count=8):
-        return [{"name": name, "latitude": 50.45, "longitude": 30.52, "id": 1}]
-
-    monkeypatch.setattr(weather_api, "_geocode", geocode)
-    monkeypatch.setattr(weather_api.httpx, "AsyncClient", _FakeAsyncClient)
-
-    response = api.client.get(f"{PREFIX}/weather", params={"city": "Manual City"})
-
-    assert response.status_code == 200, response.text
-    assert response.json()["city"] == "Manual City"
-    assert response.json()["location_source"] == "manual"
-    api.db.refresh(api.user1)
-    assert api.user1.last_city == "Manual City"
-
-
-def test_weather_saved_city_is_used_without_overwriting_it(api, monkeypatch):
-    api.user1.last_city = "Saved City"
-    api.db.commit()
-
-    async def geocode(name, count=8):
-        return [{"name": name, "latitude": 50.45, "longitude": 30.52, "id": 1}]
-
-    monkeypatch.setattr(weather_api, "_geocode", geocode)
-    monkeypatch.setattr(weather_api.httpx, "AsyncClient", _FakeAsyncClient)
-
-    response = api.client.get(f"{PREFIX}/weather")
-
-    assert response.status_code == 200, response.text
-    assert response.json()["city"] == "Saved City"
-    assert response.json()["location_source"] == "saved"
-    api.db.refresh(api.user1)
-    assert api.user1.last_city == "Saved City"
+def test_weather_endpoints_are_retired(api):
+    for path in ("/weather", "/weather/search"):
+        assert api.client.get(PREFIX + path).status_code == 404

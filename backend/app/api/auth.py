@@ -1,13 +1,48 @@
-from fastapi import APIRouter, Depends
+from typing import Literal
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
+
 from app.database import get_db
-from app.dependencies.auth import current_user
+from app.dependencies.auth import (
+    current_user,
+    upsert_telegram_user,
+    validate_telegram_profile,
+)
 from app.models.models import User
-router=APIRouter(prefix="/auth",tags=["auth"])
+from app.services.mobile_auth import (
+    approve_or_deny_challenge,
+    create_challenge,
+    exchange_challenge,
+    get_challenge_status,
+    refresh_session,
+    revoke_session_by_access_token,
+    verify_bot_signature,
+)
+
+router = APIRouter(prefix="/auth", tags=["auth"])
+public_router = APIRouter(prefix="/auth/mobile", tags=["mobile-auth"])
+
+
+def _serialize_user(user: User) -> dict:
+    return {
+        "id": user.id,
+        "telegram_id": user.telegram_id,
+        "username": user.username,
+        "first_name": user.first_name,
+        "last_name": user.last_name,
+        "calorie_target": user.calorie_target,
+        "protein_target": user.protein_target,
+        "carbs_target": user.carbs_target,
+        "fat_target": user.fat_target,
+    }
+
+
 @router.get("/me")
-def me(user:User=Depends(current_user)):
-    return {"id":user.id,"telegram_id":user.telegram_id,"username":user.username,"first_name":user.first_name,"last_name":user.last_name,"last_city":user.last_city,"calorie_target":user.calorie_target,"protein_target":user.protein_target,"carbs_target":user.carbs_target,"fat_target":user.fat_target}
+def me(user: User = Depends(current_user)):
+    return _serialize_user(user)
+
 
 class PreferencesInput(BaseModel):
     calorie_target: int = Field(ge=500, le=10000)
@@ -15,11 +50,134 @@ class PreferencesInput(BaseModel):
     carbs_target: int = Field(default=250, ge=0, le=1500)
     fat_target: int = Field(default=70, ge=0, le=500)
 
+
 @router.patch("/preferences")
-def update_preferences(payload:PreferencesInput,db:Session=Depends(get_db),user:User=Depends(current_user)):
-    user.calorie_target=payload.calorie_target
-    user.protein_target=payload.protein_target
-    user.carbs_target=payload.carbs_target
-    user.fat_target=payload.fat_target
+def update_preferences(
+    payload: PreferencesInput,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+):
+    user.calorie_target = payload.calorie_target
+    user.protein_target = payload.protein_target
+    user.carbs_target = payload.carbs_target
+    user.fat_target = payload.fat_target
     db.commit()
-    return {"calorie_target":user.calorie_target,"protein_target":user.protein_target,"carbs_target":user.carbs_target,"fat_target":user.fat_target}
+    return {
+        "calorie_target": user.calorie_target,
+        "protein_target": user.protein_target,
+        "carbs_target": user.carbs_target,
+        "fat_target": user.fat_target,
+    }
+
+
+@router.post("/mobile/logout", status_code=204)
+def mobile_logout(
+    authorization: str | None = Header(default=None),
+    db: Session = Depends(get_db),
+    _user: User = Depends(current_user),
+):
+    if authorization and authorization.startswith("Bearer "):
+        token = authorization[7:].strip()
+        if token:
+            revoke_session_by_access_token(db, access_token=token)
+
+
+class MobileAuthStartInput(BaseModel):
+    code_challenge: str = Field(min_length=43, max_length=128)
+    code_challenge_method: Literal["S256"] = "S256"
+    device_name: str = Field(default="Android", max_length=120)
+
+
+@public_router.post("/start")
+def mobile_auth_start(payload: MobileAuthStartInput, db: Session = Depends(get_db)):
+    return create_challenge(
+        db,
+        code_challenge=payload.code_challenge,
+        device_name=payload.device_name,
+    )
+
+
+class BotTelegramUser(BaseModel):
+    id: int
+    first_name: str | None = None
+    last_name: str | None = None
+    username: str | None = None
+
+
+class MobileAuthApproveInput(BaseModel):
+    nonce: str = Field(min_length=8, max_length=128)
+    approved: bool = True
+    telegram_user: BotTelegramUser | None = None
+
+
+@public_router.post("/approve")
+async def mobile_auth_approve(
+    request: Request,
+    db: Session = Depends(get_db),
+    x_bot_timestamp: str | None = Header(default=None),
+    x_bot_signature: str | None = Header(default=None),
+):
+    raw_body = await request.body()
+    verify_bot_signature(x_bot_timestamp, x_bot_signature, raw_body)
+    try:
+        payload = MobileAuthApproveInput.model_validate_json(raw_body)
+    except Exception:
+        raise HTTPException(422, "Invalid approval payload") from None
+
+    user: User | None = None
+    if payload.approved:
+        if payload.telegram_user is None:
+            raise HTTPException(422, "telegram_user is required when approved")
+        profile = validate_telegram_profile(payload.telegram_user.model_dump())
+        user = upsert_telegram_user(db, profile)
+
+    status = approve_or_deny_challenge(
+        db,
+        nonce=payload.nonce,
+        approved=payload.approved,
+        user=user,
+    )
+    return {"status": status}
+
+
+@public_router.get("/status/{challenge_id}")
+def mobile_auth_status(challenge_id: str, db: Session = Depends(get_db)):
+    return {"status": get_challenge_status(db, challenge_id)}
+
+
+class MobileAuthExchangeInput(BaseModel):
+    challenge_id: str = Field(min_length=8, max_length=128)
+    code_verifier: str = Field(min_length=43, max_length=128)
+
+
+@public_router.post("/exchange")
+def mobile_auth_exchange(payload: MobileAuthExchangeInput, db: Session = Depends(get_db)):
+    user, access_token, refresh_token, expires_in = exchange_challenge(
+        db,
+        challenge_id=payload.challenge_id,
+        code_verifier=payload.code_verifier,
+    )
+    return {
+        "access_token": access_token,
+        "refresh_token": refresh_token,
+        "expires_in": expires_in,
+        "user": _serialize_user(user),
+    }
+
+
+class MobileAuthRefreshInput(BaseModel):
+    refresh_token: str = Field(min_length=16, max_length=256)
+
+
+@public_router.post("/refresh")
+def mobile_auth_refresh(payload: MobileAuthRefreshInput, db: Session = Depends(get_db)):
+    user, access_token, refresh_token, expires_in = refresh_session(
+        db,
+        refresh_token=payload.refresh_token,
+    )
+    return {
+        "access_token": access_token,
+        "refresh_token": refresh_token,
+        "expires_in": expires_in,
+        "user": _serialize_user(user),
+    }

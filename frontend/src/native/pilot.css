@@ -1,0 +1,224 @@
+.pilot-shell {
+  max-width: 480px;
+  margin: 0 auto;
+  padding: calc(16px + var(--safe-top)) 14px calc(24px + var(--safe-bottom));
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.pilot-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.pilot-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.pilot-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--accent, #2481cc);
+}
+
+.pilot-header h1 {
+  margin: 0;
+  font-size: 20px;
+  line-height: 1.2;
+}
+
+.pilot-card {
+  background: var(--card, #ffffff);
+  border: 1px solid var(--border, rgba(15, 23, 42, 0.08));
+  border-radius: 16px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.pilot-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pilot-card-head h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.pilot-status-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pilot-status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.pilot-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.pilot-pill.ok {
+  background: rgba(16, 185, 129, 0.14);
+  color: #047857;
+}
+
+.pilot-pill.warn {
+  background: rgba(245, 158, 11, 0.16);
+  color: #b45309;
+}
+
+.pilot-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.pilot-presets {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.pilot-preset-btn {
+  padding: 10px 8px;
+  border-radius: 12px;
+  border: 1px solid var(--border, rgba(15, 23, 42, 0.12));
+  background: var(--bg, #f5f6f8);
+  font-weight: 600;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.pilot-preset-btn.active {
+  border-color: var(--accent, #2481cc);
+  background: rgba(36, 129, 204, 0.12);
+  color: var(--accent, #2481cc);
+}
+
+.pilot-custom-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pilot-custom-row input {
+  width: 96px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border, rgba(15, 23, 42, 0.14));
+  font-size: 14px;
+}
+
+.pilot-clock {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 14px 10px;
+  border-radius: 14px;
+  background: var(--bg, #f5f6f8);
+}
+
+.pilot-clock-time {
+  font-size: 46px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.05;
+}
+
+.pilot-clock-meta {
+  font-size: 12px;
+  color: var(--muted, #64748b);
+  text-align: center;
+}
+
+.pilot-controls {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.pilot-controls .primary-button,
+.pilot-controls .secondary-button {
+  justify-content: center;
+  width: 100%;
+}
+
+.pilot-checklist {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--muted, #475569);
+}
+
+.pilot-log-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 12.5px;
+  color: var(--muted, #475569);
+}
+
+.pilot-log-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11.5px;
+}
+
+.pilot-log-item {
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--bg, #f5f6f8);
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pilot-alert {
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(239, 68, 68, 0.1);
+  border: 1px solid rgba(239, 68, 68, 0.25);
+  color: #b91c1c;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.pilot-hint {
+  font-size: 12px;
+  color: var(--muted, #64748b);
+}
+

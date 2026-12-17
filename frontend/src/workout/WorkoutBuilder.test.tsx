@@ -52,7 +52,7 @@ describe('Language toggle & Workout Builders', () => {
     vi.clearAllMocks();
   });
 
-  it('cycles language via header toggle button and persists selection', async () => {
+  it('switches languages in Profile and persists selection', async () => {
     fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url.includes('/auth/me')) return jsonResponse({ id: 1, first_name: 'Alex' });
@@ -69,16 +69,15 @@ describe('Language toggle & Workout Builders', () => {
       </I18nProvider>,
     );
 
-    const toggle = await screen.findByRole('button', { name: /Язык:/i });
-    expect(toggle.textContent).toContain('RU');
-
-    fireEvent.click(toggle);
+    expect(screen.queryByRole('button', { name: /Язык:/i })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Профиль' }));
+    expect(screen.getByRole('button', { name: 'Русский' })).toHaveAttribute('aria-pressed','true');
+    fireEvent.click(screen.getByRole('button', { name: 'English' }));
     expect(window.localStorage.getItem(LANGUAGE_STORAGE_KEY)).toBe('en');
-    expect(toggle.textContent).toContain('EN');
-
-    fireEvent.click(toggle);
+    expect(screen.getByRole('button', { name: 'English' })).toHaveAttribute('aria-pressed','true');
+    fireEvent.click(screen.getByRole('button', { name: 'Українська' }));
     expect(window.localStorage.getItem(LANGUAGE_STORAGE_KEY)).toBe('uk');
-    expect(toggle.textContent).toContain('UK');
+    expect(screen.getByRole('button', { name: 'Українська' })).toHaveAttribute('aria-pressed','true');
   });
 
   it('adds an exercise to an active free workout in ActiveSessionScreen', async () => {

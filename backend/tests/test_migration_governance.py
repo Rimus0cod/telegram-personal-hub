@@ -44,7 +44,7 @@ FROZEN_REVISIONS = {
     "0018_session_integrity.py": "8493e5bd45109fc08484da59eff0b4b509acc277a14e24723cf4dbdb225ce8e4",
 }
 
-LATEST_REVISION = "0018_session_integrity"
+LATEST_REVISION = "0021_food_favorites"
 
 EXPECTED_CHAIN = {
     "0001_initial": None,
@@ -65,6 +65,9 @@ EXPECTED_CHAIN = {
     "0016_workout_integrity": "0015_workout_weekly_snapshots",
     "0017_workout_sessions": "0016_workout_integrity",
     "0018_session_integrity": "0017_workout_sessions",
+    "0019_mobile_auth_sessions": "0018_session_integrity",
+    "0020_body_weights": "0019_mobile_auth_sessions",
+    "0021_food_favorites": "0020_body_weights",
 }
 
 

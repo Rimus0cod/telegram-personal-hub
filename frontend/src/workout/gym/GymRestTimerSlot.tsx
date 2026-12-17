@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import { CheckCircle2, Pause, Play, Settings2, SkipForward, Timer, X } from 'lucide-react';
+import { Bell, CheckCircle2, Pause, Play, Settings2, ShieldAlert, SkipForward, Timer, Vibrate, Volume2, VolumeX, X } from 'lucide-react';
 import { useI18n } from '../../i18n-provider';
+import type { TimerNotificationCapabilities } from '../../native/timerNotification';
 import {
   DEFAULT_REST_SECONDS,
   MAX_REST_SECONDS,
@@ -15,6 +16,9 @@ export interface GymRestTimerSlotProps {
   remainingSeconds?: number;
   durationSeconds?: number;
   defaultRestSeconds?: number;
+  soundEnabled?: boolean;
+  vibrationEnabled?: boolean;
+  nativeCapabilities?: TimerNotificationCapabilities | null;
   setNumber?: number | null;
   exerciseName?: string | null;
   storageError?: string | null;
@@ -23,6 +27,9 @@ export interface GymRestTimerSlotProps {
   onSkip?: () => void;
   onDismissCompleted?: () => void;
   onChangeDefaultSeconds?: (seconds: number) => void;
+  onChangeAlertSettings?: (next: { soundEnabled?: boolean; vibrationEnabled?: boolean }) => void;
+  onRequestNativePermissions?: () => void;
+  onOpenNativeExactAlarms?: () => void;
 }
 
 export default function GymRestTimerSlot({
@@ -30,6 +37,9 @@ export default function GymRestTimerSlot({
   remainingSeconds = 0,
   durationSeconds = 0,
   defaultRestSeconds = DEFAULT_REST_SECONDS,
+  soundEnabled = true,
+  vibrationEnabled = true,
+  nativeCapabilities = null,
   setNumber = null,
   exerciseName = null,
   storageError = null,
@@ -38,6 +48,9 @@ export default function GymRestTimerSlot({
   onSkip,
   onDismissCompleted,
   onChangeDefaultSeconds,
+  onChangeAlertSettings,
+  onRequestNativePermissions,
+  onOpenNativeExactAlarms,
 }: GymRestTimerSlotProps) {
   const { t, formatNumber } = useI18n();
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -198,6 +211,34 @@ export default function GymRestTimerSlot({
         </p>
       )}
 
+      {nativeCapabilities?.isNativeAndroid &&
+        (nativeCapabilities.notifications !== 'granted' ||
+          nativeCapabilities.exactAlarm !== 'granted') && (
+          <div className="workout-muted" role="status" style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', marginTop: 6 }}>
+            <ShieldAlert size={14} aria-hidden="true" />
+            <span>{t('Для точного сигнала в фоне нужны разрешения Android.')}</span>
+            {nativeCapabilities.notifications !== 'granted' && onRequestNativePermissions && (
+              <button
+                type="button"
+                className="secondary-button compact"
+                onClick={onRequestNativePermissions}
+              >
+                <Bell size={13} aria-hidden="true" />
+                <span>{t('Разрешить уведомления')}</span>
+              </button>
+            )}
+            {nativeCapabilities.exactAlarm !== 'granted' && onOpenNativeExactAlarms && (
+              <button
+                type="button"
+                className="secondary-button compact"
+                onClick={onOpenNativeExactAlarms}
+              >
+                <span>{t('Точные будильники')}</span>
+              </button>
+            )}
+          </div>
+        )}
+
       {settingsOpen && onChangeDefaultSeconds && (
         <div className="gym-rest-settings">
           <div className="gym-rest-presets">
@@ -239,6 +280,29 @@ export default function GymRestTimerSlot({
               {t('Сохранить')}
             </button>
           </div>
+
+          {onChangeAlertSettings && (
+            <div className="gym-rest-presets" style={{ marginTop: 6 }}>
+              <button
+                type="button"
+                className={`secondary-button compact gym-touch-target ${soundEnabled ? 'is-active-preset' : ''}`}
+                aria-pressed={soundEnabled}
+                onClick={() => onChangeAlertSettings({ soundEnabled: !soundEnabled })}
+              >
+                {soundEnabled ? <Volume2 size={14} aria-hidden="true" /> : <VolumeX size={14} aria-hidden="true" />}
+                <span>{t('Звук')}</span>
+              </button>
+              <button
+                type="button"
+                className={`secondary-button compact gym-touch-target ${vibrationEnabled ? 'is-active-preset' : ''}`}
+                aria-pressed={vibrationEnabled}
+                onClick={() => onChangeAlertSettings({ vibrationEnabled: !vibrationEnabled })}
+              >
+                <Vibrate size={14} aria-hidden="true" />
+                <span>{t('Вибрация')}</span>
+              </button>
+            </div>
+          )}
         </div>
       )}
     </section>

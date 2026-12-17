@@ -25,6 +25,7 @@ export const WORKOUT_SECTIONS = [
 ] as const;
 
 export interface WorkoutHomeProps {
+  widgetLink?: {target:string}|null;
   initData: string;
   activeSession?: SessionDetail | null;
   activeSessionLoading?: boolean;
@@ -43,6 +44,7 @@ function isSessionDetail(value: unknown): value is SessionDetail {
 }
 
 export default function WorkoutHome({
+  widgetLink,
   initData,
   activeSession = null,
   activeSessionLoading = false,
@@ -56,6 +58,12 @@ export default function WorkoutHome({
   const [dismissedSessionId, setDismissedSessionId] = useState<number | null>(null);
   const [sessionNotice, setSessionNotice] = useState('');
   const [pendingFocusAfterClose, setPendingFocusAfterClose] = useState(false);
+  useEffect(()=>{
+    if(widgetLink?.target!=='workout' && widgetLink?.target!=='history') return;
+    setDismissedSessionId(null);
+    setHistorySessionId(null);
+    setSection(widgetLink.target==='history'?'history':'overview');
+  },[widgetLink]);
 
   const lastNotifiedClosedIdRef = useRef<number | null>(null);
   const shellRef = useRef<HTMLElement | null>(null);

@@ -1,4 +1,9 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import {
+  cancelFocusTimerNotification,
+  isNativeAndroid,
+  scheduleFocusTimerNotification,
+} from '../native/timerNotification';
 import type { FocusMode } from './modes';
 import {
   durationMsFromMinutes,
@@ -184,6 +189,27 @@ export function useFocusTimer({ onComplete }: UseFocusTimerOptions = {}): FocusT
   useEffect(() => {
     dispatch({ type: 'tick', now: Date.now() });
   }, []);
+
+  const scheduledFocusEndRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!isNativeAndroid()) return;
+    if (state.status === 'running' && state.deadlineAt !== null && state.deadlineAt > Date.now()) {
+      if (scheduledFocusEndRef.current !== state.deadlineAt) {
+        scheduledFocusEndRef.current = state.deadlineAt;
+        const mins = Math.max(1, Math.round(state.durationMs / 60_000));
+        void scheduleFocusTimerNotification({
+          deadlineAt: state.deadlineAt,
+          title: 'Personal Hub',
+          body: `${mins} min focus session complete`,
+        });
+      }
+      return;
+    }
+    if (state.status !== 'running' && scheduledFocusEndRef.current !== null) {
+      scheduledFocusEndRef.current = null;
+      void cancelFocusTimerNotification();
+    }
+  }, [state.deadlineAt, state.durationMs, state.status]);
 
   useEffect(() => {
     // Ticks change remainingMs every second; the signature ignores it while

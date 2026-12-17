@@ -2,7 +2,7 @@
 
 #### Video Demo: https://youtu.be/RMdwVAtyoWU
 
-Telegram Personal Hub is a CS50x Final Project and personal portfolio project: a private Telegram Mini App that brings daily weather, notes, tasks, a Focus Timer, and nutrition tracking with macros (КБЖУ) into one place. It is built as three cooperating applications: a React/Vite Mini App, a FastAPI backend, and an aiogram bot that launches the Mini App.
+Telegram Personal Hub is a CS50x Final Project and personal portfolio project: a private fitness tracker for Telegram and Android with workouts, nutrition, progress, planning and a journal. It is built as three cooperating applications: a React/Vite Mini App, a FastAPI backend, and an aiogram bot that launches the Mini App.
 
 The goal is to reduce the friction of using several separate tools every day. A Telegram user opens the bot, taps one button, and gets a small personal workspace that is already authenticated by Telegram and scoped to their own data.
 ![Uploading CS50x.png…]()
@@ -10,7 +10,7 @@ The goal is to reduce the friction of using several separate tools every day. A 
 ## Technologies and architecture
 
 - **Frontend:** React 18, TypeScript, Vite, TanStack Query, Telegram WebApp `initData`, Nginx in production.
-- **Backend:** FastAPI, SQLAlchemy 2, Pydantic 2, Alembic, PostgreSQL 16, Redis for rate limiting, Open-Meteo and Open Food Facts integrations.
+- **Backend:** FastAPI, SQLAlchemy 2, Pydantic 2, Alembic, PostgreSQL 16, Redis for rate limiting, Open Food Facts integration.
 - **Bot:** aiogram 3, `/start` and `/help`, opening the Mini App URL.
 - **Infrastructure:** Docker Compose with PostgreSQL, Redis, a one-shot Alembic `migrate` service, the API, the bot, and an Nginx-served frontend.
 - **Testing:** pytest for the backend and Vitest for the frontend.
@@ -35,23 +35,27 @@ The API verifies Telegram's Web App HMAC construction and rejects invalid, tampe
 
 ### Interface
 
-The Mini App uses a compact mobile-first layout with one primary action per screen and progressive disclosure for secondary settings. The home screen shows a weather summary and four quick destinations; the note composer, profile menu, weather search, Focus settings, nutrition goals, recipes, food search, barcode and OCR tools open only when needed. Shared spacing, typography, buttons, inputs and bottom sheets live in `style.css`; screen-specific styles stay in their own stylesheets.
+Today shows calorie and macro totals, workout status and the most recent weight. Workouts and Nutrition have dedicated tabs. Progress shows four weeks of completed sessions, weight measurements and all-time working-set records by exercise name. Profile contains language, theme, nutrition goals, planning, journal and Android widgets.
 
-### Notes and tasks
+### Android activity and shortcuts
 
-Notes support create, read, update, delete, search, and Markdown rendering. After a successful create or update the form clears and returns to create mode, while a failed save keeps the entered text. Tasks support create, read, update, delete, completion toggling, priorities, due dates, filtering by status, and sorting by creation or due date. Updates reject explicit `null` values for non-nullable fields instead of turning them into database errors. Notes and tasks are isolated between Telegram accounts.
+On Android 14 and later with Health Connect available, Profile offers an optional step counter. After explicit consent, the app reads the aggregate for the current local day while open. It does not upload or persist step totals. Disconnect stops reading. Revoke the system permission separately using Permissions. Signing out or switching accounts clears the in-app opt-in.
 
-### Focus Timer
+Each Android widget can choose its shortcut in the widget editor. The nutrition plus button opens the catalog or favorites. A completed workout opens history or progress.
 
-The Focus Timer supports focus, short-break, and long-break modes with their recommended durations. The countdown is driven by an absolute deadline rather than by counting interval callbacks, so switching tabs, sleeping a device, or reloading the page does not silently lose time. The main screen keeps only the mode, clock and Start/Pause/Reset controls; custom duration and sound live in a compact “Настройки” section. Before a session starts, the user can enter a custom duration from 1 to 180 minutes; the recommended value stays visible, changing the mode restores that mode's standard duration, and the duration cannot change while a session is running or paused.
+### Gym and food shortcuts
 
-Completed sessions are stored through the API with duration, mode, start/finish timestamps, and a client-generated idempotency key. The frontend keeps unsaved sessions in a local pending queue, lets the user retry them explicitly, and preserves completed sessions across reloads. The backend normalizes timestamps to UTC, validates session windows, detects races with a unique `(user_id, client_id)` index, and returns `409` when the same `client_id` is reused with a different payload. The Focus statistics endpoint reports completed focus sessions and total focus minutes.
+Set actions fill empty fields from the plan, the last completed set of the same type, or a matching set in the previous workout. The plan uses the lower end of the repetition range. Edit lets you change weight and repetitions and save a note. Android timer alerts follow the selected language and reapply sound and vibration settings without restarting the timer.
 
-A short Web Audio signal plays once when a session actually completes; pausing or resetting does not play it. The sound can be disabled with a persisted toggle, and a completed-session message remains visible if the browser blocks autoplay. Timer persistence is version 3 (`focus.timer.v1`) and still reads the earlier v1/v2 records; older records use the standard duration for their mode.
+Food stars save a private nutrient and portion snapshot for the signed-in account. Weekly averages use days with entries only. A ≥ marker denotes an incomplete macro total.
 
-### Weather
+### Journal and planner
 
-Weather uses Open-Meteo for city geocoding and a five-day forecast. Users can search for a city or use browser geolocation; the last chosen city is saved on the user record. For coordinates, the backend reverse-geocodes a place name through OpenStreetMap Nominatim and marks the response as `geolocation`, `manual`, or `saved`; if reverse geocoding fails, the forecast still loads with the neutral fallback “Моё местоположение”. The frontend shows the resolved place and the location source, persists the last auto/manual selection in `weather.location.v1`, and restores it when the Mini App reopens instead of silently replacing a manual city. The backend merges multilingual geocoding results, validates coordinates, and returns clear `400`, `404`, `422`, or `502` errors when input or the external provider fails.
+Notes and dated entries share one searchable journal. Existing entries stay in their original tables. The planner links to the selected date and uses a 24-hour wheel picker. Workout notes remain part of workout history.
+
+### Retired features
+
+Weather and Open-Meteo requests have been removed. Existing saved cities are preserved in the database. The current clients no longer run Pomodoro. The Focus API remains available for older installations and previously saved sessions are preserved.
 
 ### Nutrition and КБЖУ
 
@@ -119,7 +123,7 @@ The aiogram bot provides `/start` and `/help` and opens the Mini App. It intenti
 | Path | What it does |
 |---|---|
 | `backend/app/main.py` | Creates the FastAPI app, registers `/api/v1` routers, applies the rate-limit dependency, and exposes `/health`. |
-| `backend/app/api/` | HTTP routes and request/response schemas for auth, notes, tasks, focus, weather, and nutrition. |
+| `backend/app/api/` | HTTP routes and request/response schemas for auth, notes, tasks, legacy Focus, progress, and nutrition. |
 | `backend/app/models/models.py` | SQLAlchemy models and indexes for users, notes, tasks, focus sessions, meals, recipes, community foods, canonical `catalog_foods`, translations, aliases, nutrient profiles, servings, barcodes, recipe ingredients and source registry. |
 | `backend/app/services/telegram_auth.py` | Telegram `initData` signature and expiry validation. |
 | `backend/app/services/food_search.py` | Query normalization, RU/UK transliteration, derived search terms and PostgreSQL ranking. |
@@ -128,7 +132,7 @@ The aiogram bot provides `/start` and `/help` and opens the Mini App. It intenti
 | `backend/app/core/migration_lock.py` | PostgreSQL advisory lock for serialized migrations. |
 | `backend/alembic/` | Forward-only schema migrations, including Nutrition reconciliation and Focus idempotency. |
 | `backend/tests/` | Auth, user isolation, CRUD, Focus, rate-limit, migration, and backup/restore tests. |
-| `frontend/src/App.tsx` | Main Mini App shell, notes, tasks, weather, profile control, home screen, and API helper. |
+| `frontend/src/App.tsx` | Main Mini App shell, journal, tasks, profile control, home screen, and API helper. |
 | `frontend/src/Nutrition.tsx` | Compact nutrition screen, add-food sheet, meals, targets, recipes, catalog, barcode, OCR, copy-day, and CSV export. |
 | `frontend/src/focus/` | Timer state machine, persistence, delivery queue, hooks, modes, settings UI, and UI tests. |
 | `frontend/src/food-catalog.ts`, `food-search.ts` | Offline fallback catalog, normalization metadata, and multilingual/alias search helpers. |
@@ -140,7 +144,6 @@ The aiogram bot provides `/start` and `/help` and opens the Mini App. It intenti
 | `backend/data/prepared_meals.json` | Curated 56-recipe prepared-meals pilot with ingredient composition and en/ru/uk translations. |
 | `backend/tools/recipes.py` | Recipe validation and per-100-g nutrient calculation from ingredient profiles and cooked yield. |
 | `docs/CATALOG.md` | Catalog architecture, source/licence matrix, import workflow and extension rules. |
-| `frontend/src/weather-location.ts` | Persists the last automatic or manual weather selection across reloads. |
 | `frontend/src/focus/sound.ts` | Web Audio completion signal and persisted sound preference. |
 | `frontend/src/csv.ts` | CSV generation for nutrition export. |
 | `frontend/nginx.conf` | Same-origin production proxy from the frontend to the API. |
@@ -239,7 +242,7 @@ Vitest covers timer state transitions, timer persistence and delivery queues, an
 
 ## Current status
 
-The application is implemented, tested, and running as a private personal deployment. The main features are usable end to end: Telegram authentication, notes, tasks, weather, Focus Timer, nutrition, recipes, food catalog, and the bot entry point.
+The application is implemented, tested, and running as a private personal deployment. The main features are usable end to end: Telegram authentication, journal, tasks, workouts, progress, nutrition, recipes, food catalog, and the bot entry point.
 
 Remaining work is the official CS50 submission: the video form, `submit50 cs50/problems/2026/x/project`, and the Gradebook/certificate check. The tracked repository is intentionally self-contained and does not include deployment secrets or user data.
 

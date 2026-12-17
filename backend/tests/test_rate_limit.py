@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 import redis as sync_redis
 from redis.asyncio import Redis
 
-import app.api.weather as weather_api
+import httpx
 import app.core.rate_limit as rate_limit
 import app.main as main_module
 from app.core.rate_limit import (
@@ -186,21 +186,14 @@ def test_multi_category_check_is_all_or_nothing(redis_url):
 def test_configured_limits_and_category_mapping():
     assert CATEGORY_LIMITS["general"].capacity == 120
     assert CATEGORY_LIMITS["write"].capacity == 60
-    assert CATEGORY_LIMITS["weather"].capacity == 30
     assert CATEGORY_LIMITS["nutrition_external"].capacity == 30
     assert CATEGORY_LIMITS["catalog_search"].capacity == 20
     assert CATEGORY_LIMITS["catalog_lookup_minute"].capacity == 10
     assert CATEGORY_LIMITS["catalog_lookup_hour"].capacity == 100
-    assert CATEGORY_LIMITS["weather"].fail_closed
     assert not CATEGORY_LIMITS["general"].fail_closed
 
     assert categories_for("/api/v1/notes", "GET") == ["general"]
     assert categories_for("/api/v1/notes", "POST") == ["general", "write"]
-    assert categories_for("/api/v1/weather", "GET") == ["general", "weather"]
-    assert categories_for("/api/v1/weather/search", "GET") == [
-        "general",
-        "weather",
-    ]
     assert categories_for("/api/v1/nutrition/catalog-search", "GET") == [
         "general",
         "nutrition_external",
@@ -333,7 +326,6 @@ def test_write_and_success_body_are_wired(api, monkeypatch):
 @pytest.mark.parametrize(
     "path,mode,expected",
     [
-        ("/api/v1/weather?latitude=50&longitude=30", "get", ["general", "weather"]),
         (
             "/api/v1/nutrition/catalog-search?q=milk",
             "get",
@@ -425,18 +417,16 @@ def test_external_endpoints_fail_closed_when_redis_is_unavailable(api, monkeypat
             calls["n"] += 1
             return FakeResponse()
 
-    monkeypatch.setattr(weather_api.httpx, "AsyncClient", FakeClient)
+    monkeypatch.setattr(httpx, "AsyncClient", FakeClient)
     _use_limiter(monkeypatch, FailingLimiter())
 
-    weather = api.client.get("/api/v1/weather?latitude=50&longitude=30")
     catalog = api.client.get("/api/v1/nutrition/catalog-search?q=milk")
     barcode = api.client.get("/api/v1/nutrition/catalog/12345678")
 
-    assert weather.status_code == 503
     assert catalog.status_code == 503
     assert barcode.status_code == 503
-    assert weather.json() == {"detail": "Service temporarily unavailable"}
-    assert "redis" not in weather.text.lower()
+    assert catalog.json() == {"detail": "Service temporarily unavailable"}
+    assert "redis" not in catalog.text.lower()
     assert calls["n"] == 0
 
 
@@ -444,7 +434,7 @@ def test_redis_timeout_is_controlled(api, monkeypatch):
     _use_limiter(monkeypatch, RateLimiter(SlowClient(), timeout_seconds=0.05))
 
     crud = api.client.get("/api/v1/notes")
-    external = api.client.get("/api/v1/weather?latitude=50&longitude=30")
+    external = api.client.get("/api/v1/nutrition/catalog-search?q=milk")
 
     assert crud.status_code == 200
     assert external.status_code == 503

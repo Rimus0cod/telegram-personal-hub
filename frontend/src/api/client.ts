@@ -1,4 +1,5 @@
 import { getTelegramInitData } from './telegram';
+import { getMobileAccessToken, refreshMobileSession } from './mobileAuth';
 
 const API_BASE = import.meta.env.VITE_API_URL || '';
 const DEFAULT_TIMEOUT_MS = 15_000;
@@ -156,6 +157,14 @@ export function formatFastApiDetail(detail: unknown, fallback: string): string {
 }
 
 export async function request<T = any>(path: string, options: RequestOptions = {}): Promise<T> {
+  return requestInternal<T>(path, options, false);
+}
+
+async function requestInternal<T = any>(
+  path: string,
+  options: RequestOptions,
+  hasRetriedRefresh: boolean,
+): Promise<T> {
   const { timeoutMs = DEFAULT_TIMEOUT_MS, signal: callerSignal, headers, ...rest } = options;
   const controller = new AbortController();
 
@@ -185,17 +194,26 @@ export async function request<T = any>(path: string, options: RequestOptions = {
       : undefined;
 
   const initData = getTelegramInitData();
+  const mobileAccessToken = initData ? '' : getMobileAccessToken();
+  const authHeader = initData
+    ? `tma ${initData}`
+    : mobileAccessToken
+      ? `Bearer ${mobileAccessToken}`
+      : 'tma ';
+
+  const requestHeaders: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Authorization: authHeader,
+    ...(API_BASE.includes('ngrok') ? { 'ngrok-skip-browser-warning': 'true' } : {}),
+    ...(headers as Record<string, string> | undefined),
+  };
 
   let response: Response;
   try {
     response = await fetch(`${API_BASE}/api/v1${path}`, {
       ...rest,
       signal: controller.signal,
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `tma ${initData}`,
-        ...headers,
-      },
+      headers: requestHeaders,
     });
   } catch (error) {
     if (timerId !== undefined) globalThis.clearTimeout(timerId);
@@ -231,6 +249,14 @@ export async function request<T = any>(path: string, options: RequestOptions = {
     const rawText = response.status === 204 ? '' : await response.text();
 
     if (!response.ok) {
+      if (response.status === 401 && !initData && mobileAccessToken && !hasRetriedRefresh) {
+        if (timerId !== undefined) globalThis.clearTimeout(timerId);
+        if (callerSignal) callerSignal.removeEventListener('abort', onCallerAbort);
+        const refreshed = await refreshMobileSession();
+        if (refreshed) {
+          return requestInternal<T>(path, options, true);
+        }
+      }
       const retryAfterParsed = parseRetryAfterDetail(response.headers.get('Retry-After'));
       let detail: unknown = null;
       if (rawText) {

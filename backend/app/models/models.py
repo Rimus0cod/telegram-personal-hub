@@ -49,6 +49,18 @@ class Task(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
 
+class BodyWeight(Base):
+    __tablename__ = "body_weights"
+    __table_args__ = (
+        Index("uq_body_weights_user_day", "user_id", "day", unique=True),
+        CheckConstraint("grams BETWEEN 1000 AND 1000000", name="ck_body_weights_grams"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    day: Mapped[str] = mapped_column(String(10))
+    grams: Mapped[int] = mapped_column(Integer)
+
+
 class DailyJournal(Base):
     __tablename__ = "daily_journals"
     __table_args__ = (
@@ -99,6 +111,15 @@ class MealEntry(Base):
     base_carbs: Mapped[float | None] = mapped_column(Double)
     base_fat: Mapped[float | None] = mapped_column(Double)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+class FoodFavorite(Base):
+    __tablename__ = "food_favorites"
+    __table_args__ = (Index("uq_favorite_user_key", "user_id", "food_key", unique=True),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    food_key: Mapped[str] = mapped_column(String(64))
+    snapshot: Mapped[dict] = mapped_column(JSON)
+
 
 class SavedRecipe(Base):
     __tablename__ = "saved_recipes"
@@ -969,3 +990,39 @@ class WorkoutSessionSet(Base):
     operation_key: Mapped[str | None] = mapped_column(String(64))
     operation_fingerprint: Mapped[str | None] = mapped_column(String(64))
     exercise: Mapped["WorkoutSessionExercise"] = relationship(back_populates="sets")
+
+
+class MobileAuthChallenge(Base):
+    __tablename__ = "mobile_auth_challenges"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    challenge_id: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    nonce_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    code_challenge: Mapped[str] = mapped_column(String(128))
+    device_name: Mapped[str] = mapped_column(String(120), default="Android")
+    status: Mapped[str] = mapped_column(String(16), default="pending")
+    user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"),
+        index=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class UserSession(Base):
+    __tablename__ = "user_sessions"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"),
+        index=True,
+    )
+    device_name: Mapped[str] = mapped_column(String(120), default="Android")
+    access_token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    refresh_token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    previous_refresh_token_hash: Mapped[str | None] = mapped_column(String(64), index=True)
+    access_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    refresh_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    last_used_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)

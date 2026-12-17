@@ -1,5 +1,7 @@
 from datetime import date
 import re
+import hashlib
+import json
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -14,6 +16,7 @@ from app.models.models import (
     CommunityFood,
     FoodBarcode,
     FoodSource,
+    FoodFavorite,
     MealEntry,
     PersonalFood,
     SavedRecipe,
@@ -536,6 +539,50 @@ class MealInput(BaseModel):
     fat: float | None = Field(default=0, ge=0, le=2000, allow_inf_nan=False)
     ingredients: str = Field(default="", max_length=4000)
     serving_grams: int = Field(default=100, ge=1, le=10000)
+
+
+class FavoriteInput(BaseModel):
+    name: str = Field(min_length=1, max_length=160, pattern=r"\S")
+    type: str = Field(pattern="^(ingredient|prepared_meal)$")
+    kcal: float = Field(ge=0, le=2000000, allow_inf_nan=False)
+    p: float | None = Field(ge=0, le=200000, allow_inf_nan=False)
+    c: float | None = Field(ge=0, le=200000, allow_inf_nan=False)
+    f: float | None = Field(ge=0, le=200000, allow_inf_nan=False)
+    grams: int = Field(ge=1, le=10000, strict=True)
+
+
+@router.get("/favorites")
+def list_favorites(db: Session = Depends(get_db), user: User = Depends(current_user)):
+    rows = db.query(FoodFavorite).filter_by(user_id=user.id).order_by(FoodFavorite.id.desc())
+    return [{**row.snapshot, "id": row.id} for row in rows]
+
+
+@router.put("/favorites")
+def save_favorite(payload: FavoriteInput, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    from sqlalchemy.dialects.postgresql import insert as pg_insert
+    from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+
+    data = payload.model_dump()
+    data["name"] = payload.name.strip()
+    # Portions can be changed without duplicating the same nutritional profile.
+    identity = [data["name"].lower(), payload.kcal, payload.p, payload.c, payload.f]
+    key = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+    insert = pg_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
+    stmt = insert(FoodFavorite).values(user_id=user.id, food_key=key, snapshot=data)
+    db.execute(stmt.on_conflict_do_update(
+        index_elements=["user_id", "food_key"], set_={"snapshot": data},
+    ))
+    db.commit()
+    return {"saved": True}
+
+
+@router.delete("/favorites/{favorite_id}")
+def remove_favorite(favorite_id: int, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    deleted = db.query(FoodFavorite).filter_by(id=favorite_id, user_id=user.id).delete()
+    if not deleted:
+        raise HTTPException(404, "Favorite not found")
+    db.commit()
+    return {"removed": True}
 
 
 class IngredientInput(BaseModel):

@@ -2,7 +2,13 @@ import os
 
 DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./hub.db")
 BOT_TOKEN = os.getenv("BOT_TOKEN", "")
+BOT_USERNAME = os.getenv("BOT_USERNAME", "").strip().lstrip("@")
 WEBAPP_URL = os.getenv("WEBAPP_URL", "http://localhost:5173")
+CORS_ORIGINS = [
+    origin.strip()
+    for origin in os.getenv("CORS_ORIGINS", "").split(",")
+    if origin.strip()
+]
 INIT_DATA_MAX_AGE = int(os.getenv("INIT_DATA_MAX_AGE", "86400"))
 # Empty disables rate limiting (local tests without Redis). Compose always
 # provides an internal Redis URL.

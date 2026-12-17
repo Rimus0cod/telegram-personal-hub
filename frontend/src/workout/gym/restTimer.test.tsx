@@ -16,6 +16,7 @@ import {
   restTimerStateStorageKey,
   saveRestTimerState,
 } from './restTimerPersistence';
+import * as native from '../../native/timerNotification';
 import { useRestTimer } from './useRestTimer';
 
 function makeSet(overrides: Partial<SessionSet> = {}): SessionSet {
@@ -104,6 +105,32 @@ describe('Workout 1.0.3b.4.4 — Rest Timer', () => {
     vi.restoreAllMocks();
     resetGymSessionControllersForTests();
     localStorage.clear();
+  });
+
+  it('updates Android alert settings without moving the running deadline',async()=>{
+    vi.spyOn(native,'isNativeAndroid').mockReturnValue(true);
+    vi.spyOn(native,'checkTimerNotificationCapabilities').mockResolvedValue({
+      isNativeAndroid:true,notifications:'granted',exactAlarm:'granted',
+    });
+    vi.spyOn(native,'cancelRestTimerNotification').mockResolvedValue(undefined);
+    const schedule=vi.spyOn(native,'scheduleRestTimerNotification').mockResolvedValue({ok:true,scheduledAt:1});
+    const initial=makeSession();
+    const {result,rerender}=renderHook(({session})=>useRestTimer({session,notificationTitle:'Отдых завершён'}),
+      {initialProps:{session:initial}});
+    await act(async()=>{await Promise.resolve()});
+    const next=makeSession();
+    next.exercises[0].sets[0].completed=true;
+    next.exercises[0].sets[0].completed_at=new Date().toISOString();
+    rerender({session:next});
+    await act(async()=>{await Promise.resolve()});
+    const first=schedule.mock.calls[0][0];
+    expect(first.title).toBe('Отдых завершён');
+    expect(first.body).toContain('Жим лёжа');
+    act(()=>result.current.updateAlertSettings({soundEnabled:!first.soundEnabled}));
+    expect(schedule).toHaveBeenCalledTimes(2);
+    expect(schedule.mock.calls[1][0]).toMatchObject({deadlineAt:first.deadlineAt,soundEnabled:!first.soundEnabled});
+    act(()=>result.current.pause());
+    expect(native.cancelRestTimerNotification).toHaveBeenCalled();
   });
 
   it('starts after confirmed false -> true Complete, ignores rerender/reconciliation/Uncomplete, and does not reset on second Complete', () => {

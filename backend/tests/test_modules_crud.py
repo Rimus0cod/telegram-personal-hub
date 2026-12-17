@@ -462,3 +462,43 @@ def test_community_catalog_is_shared_but_protected(api):
     )
     assert updated.status_code == 201
     assert updated.json()["product"]["product_name"] == "Updated"
+
+
+def test_weight_and_journal_are_private(api):
+    path = f"{PREFIX}/progress/weight"
+    days = f"{PREFIX}/planner/days"
+    key = "/2025-12-01"
+    for grams in [0, 1000001, 65.5, "65000", True]:
+        assert api.client.put(path + key, json={"grams": grams}).status_code == 422
+    assert api.client.put(path + "/2999-01-01", json={"grams": 75000}).status_code == 422
+    for grams in [81000, 80200]:
+        assert api.client.put(path + key, json={"grams": grams}).status_code == 200
+    assert api.client.put(days + key, json={"content": "Bench"}).status_code == 200
+    assert api.client.get(days + "?q=bench").json()[0]["day"] == key[1:]
+    _switch(api, api.user2)
+    assert api.client.get(days).json() == []
+    assert api.client.get(path).json() == []
+    assert api.client.put(path + key, json={"grams": 69000}).status_code == 200
+    _switch(api, api.user1)
+    assert api.client.get(path).json() == [{"grams": 80200, "day": key[1:]}]
+    assert api.client.put(days + key, json={"content": ""}).status_code == 200
+    assert api.client.get(days).json() == []
+
+
+def test_food_favorites_private_and_idempotent(api):
+    url = f"{PREFIX}/nutrition/favorites"
+    food = dict(name="Тост", type="ingredient", kcal=110, p=None, f=0, c=25, grams=100)
+    for patch in ({"name": " "}, {"type": "bad"}, {"grams": 0}, {"p": -1}, {"grams": 10001}):
+        assert api.client.put(url, json={**food, **patch}).status_code == 422
+    for portion in (100, 175):
+        assert api.client.put(url, json={**food, "grams": portion}).status_code == 200
+    item, = api.client.get(url).json()
+    assert item["grams"] == 175 and item["p"] is None and item["f"] == 0
+    _switch(api, api.user2)
+    assert api.client.get(url).json() == []
+    assert api.client.delete(f"{url}/{item['id']}").status_code == 404
+    assert api.client.put(url, json=food).status_code == 200
+    _switch(api, api.user1)
+    assert api.client.get(url).json() == [item]
+    assert api.client.delete(f"{url}/{item['id']}").status_code == 200
+    assert api.client.get(url).json() == []

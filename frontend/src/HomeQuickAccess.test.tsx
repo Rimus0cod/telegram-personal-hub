@@ -132,8 +132,6 @@ describe('Home Quick Access & Telegram Shortcut (1.2)', () => {
       }
       if (url.includes('/tasks')) return jsonResponse([]);
       if (url.includes('/notes')) return jsonResponse([]);
-      if (url.includes('/weather')) return jsonResponse({ city: 'Kyiv', current: null, daily: null });
-      if (url.includes('/focus/stats')) return jsonResponse({});
       return jsonResponse({});
     });
 
@@ -181,8 +179,6 @@ describe('Home Quick Access & Telegram Shortcut (1.2)', () => {
       if (url.endsWith('/auth/me')) return jsonResponse({ first_name: 'Alex' });
       if (url.includes('/tasks')) return jsonResponse([]);
       if (url.includes('/notes')) return jsonResponse([]);
-      if (url.includes('/weather')) return jsonResponse({ city: 'Kyiv', current: null, daily: null });
-      if (url.includes('/focus/stats')) return jsonResponse({});
       return jsonResponse({});
     });
 
@@ -224,8 +220,6 @@ describe('Home Quick Access & Telegram Shortcut (1.2)', () => {
       if (url.endsWith('/auth/me')) return jsonResponse({ first_name: 'Alex' });
       if (url.includes('/tasks')) return jsonResponse([]);
       if (url.includes('/notes')) return jsonResponse([]);
-      if (url.includes('/weather')) return jsonResponse({ city: 'Kyiv', current: null, daily: null });
-      if (url.includes('/focus/stats')) return jsonResponse({});
       return jsonResponse({});
     });
 
@@ -253,8 +247,6 @@ describe('Home Quick Access & Telegram Shortcut (1.2)', () => {
       if (url.endsWith('/auth/me')) return jsonResponse({ first_name: 'Alex' });
       if (url.includes('/tasks')) return jsonResponse([]);
       if (url.includes('/notes')) return jsonResponse([]);
-      if (url.includes('/weather')) return jsonResponse({ city: 'Kyiv', current: null, daily: null });
-      if (url.includes('/focus/stats')) return jsonResponse({});
       return jsonResponse({});
     });
 
@@ -284,8 +276,6 @@ describe('Home Quick Access & Telegram Shortcut (1.2)', () => {
       if (url.endsWith('/auth/me')) return jsonResponse({ first_name: 'Alex' });
       if (url.includes('/tasks')) return jsonResponse([]);
       if (url.includes('/notes')) return jsonResponse([]);
-      if (url.includes('/weather')) return jsonResponse({ city: 'Kyiv', current: null, daily: null });
-      if (url.includes('/focus/stats')) return jsonResponse({});
       return jsonResponse({});
     });
 
@@ -318,8 +308,6 @@ describe('Home Quick Access & Telegram Shortcut (1.2)', () => {
       if (url.endsWith('/auth/me')) return jsonResponse({ first_name: 'Alex' });
       if (url.includes('/tasks')) return jsonResponse([]);
       if (url.includes('/notes')) return jsonResponse([]);
-      if (url.includes('/weather')) return jsonResponse({ city: 'Kyiv', current: null, daily: null });
-      if (url.includes('/focus/stats')) return jsonResponse({});
       return jsonResponse({});
     });
 
@@ -381,8 +369,6 @@ describe('Home Quick Access & Telegram Shortcut (1.2)', () => {
       if (url.endsWith('/auth/me')) return jsonResponse({ first_name: 'Alex' });
       if (url.includes('/tasks')) return jsonResponse([]);
       if (url.includes('/notes')) return jsonResponse([]);
-      if (url.includes('/weather')) return jsonResponse({ city: 'Kyiv', current: null, daily: null });
-      if (url.includes('/focus/stats')) return jsonResponse({});
       return jsonResponse({});
     });
 
@@ -409,8 +395,6 @@ describe('Home Quick Access & Telegram Shortcut (1.2)', () => {
       if (url.endsWith('/auth/me')) return jsonResponse({ first_name: 'Alex' });
       if (url.includes('/tasks')) return jsonResponse([]);
       if (url.includes('/notes')) return jsonResponse([]);
-      if (url.includes('/weather')) return jsonResponse({ city: 'Kyiv', current: null, daily: null });
-      if (url.includes('/focus/stats')) return jsonResponse({});
       return jsonResponse({});
     });
 

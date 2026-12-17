@@ -12,3 +12,9 @@ backend/*.db
 backups/
 *.dump
 .vscode/
+frontend/android/app/build/
+frontend/android/build/
+frontend/android/.gradle/
+frontend/android/local.properties
+frontend/android/captures/
+frontend/android/.idea/

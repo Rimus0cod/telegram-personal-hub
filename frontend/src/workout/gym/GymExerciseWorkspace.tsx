@@ -192,10 +192,14 @@ export default function GymExerciseWorkspace({
           <p className="workout-muted">{t('Подходы не заданы.')}</p>
         ) : (
           <div className="workout-sets-list">
-            {sortedSets.map((setItem) => (
+            {sortedSets.map((setItem, index) => (
               <GymSetRow
                 key={setItem.id}
                 setItem={setItem}
+                previousSet={sortedSets.slice(0,index).reverse().find(row =>
+                  row.completed && row.set_type === setItem.set_type)}
+                previousWorkout={previousForExercise?.sets.find(row =>
+                  row.completed && row.set_number === setItem.set_number && row.set_type === setItem.set_type)}
                 syncStatus={syncStatus}
                 isClosing={isClosing}
                 isRateLimited={isRateLimited}

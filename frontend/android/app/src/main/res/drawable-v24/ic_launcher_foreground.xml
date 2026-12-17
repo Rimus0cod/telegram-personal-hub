@@ -1,0 +1,14 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Outer rounded hub ring -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,28C39.64,28 28,39.64 28,54C28,68.36 39.64,80 54,80C68.36,80 80,68.36 80,54C80,39.64 68.36,28 54,28ZM54,73.5C43.23,73.5 34.5,64.77 34.5,54C34.5,43.23 43.23,34.5 54,34.5C64.77,34.5 73.5,43.23 73.5,54C73.5,64.77 64.77,73.5 54,73.5Z" />
+    <!-- 2x2 Hub Grid -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M41.5,41.5h10v10h-10zM56.5,41.5h10v10h-10zM41.5,56.5h10v10h-10zM56.5,56.5h10v10h-10z" />
+</vector>

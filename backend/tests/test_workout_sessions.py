@@ -1571,3 +1571,19 @@ def test_rest_seconds_inheritance_template_and_schedule(api):
     finally:
         db.close()
 
+
+
+def test_progress_excludes_active_warmups_and_other_users(api):
+    url = "/api/v1/progress/training"
+    sid = _free_session(api, name="Test")["id"]
+    eid = _add_exercise(api, sid, name="Press")["id"]
+    for kind, kg in (("warmup", 55), ("working", 45), ("working", 50)):
+        item = _add_set(api, sid, eid, set_type=kind)
+        assert _complete(api, sid, item["id"], actual_reps=5, actual_weight=kg).status_code == 200
+    assert api.client.get(url).json() == {"sessions": [], "records": []}
+    assert api.client.post(f"{PREFIX}/sessions/{sid}/finish").status_code == 200
+    result = api.client.get(url).json()
+    assert result["records"] == [{"name": "Press", "kg": 50}]
+    assert len(result["sessions"]) == 1
+    api.holder["user"] = api.user2
+    assert api.client.get(url).json() == {"sessions": [], "records": []}

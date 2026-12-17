@@ -4,18 +4,32 @@ import { getDefaultStorage, type StorageLike } from './autosaveQueue';
 import {
   clampRestSeconds,
   createIdleRestTimerState,
+  loadRestTimerAlertSettings,
   loadRestTimerSettings,
   loadRestTimerState,
+  saveRestTimerAlertSettings,
   saveRestTimerSettings,
   saveRestTimerState,
   type PersistedRestTimerState,
   type RestTimerStatus,
 } from './restTimerPersistence';
+import {
+  cancelRestTimerNotification,
+  checkTimerNotificationCapabilities,
+  isNativeAndroid,
+  openExactAlarmSettings,
+  requestTimerPermissions,
+  scheduleRestTimerNotification,
+  triggerForegroundCompletionFeedback,
+  type TimerNotificationCapabilities,
+} from '../../native/timerNotification';
 
 export interface UseRestTimerOptions {
   session: SessionDetail;
   blockedSetIds?: number[];
   isReady?: boolean;
+  notificationTitle?: string;
+  notificationBody?: string;
   storage?: StorageLike | null;
 }
 
@@ -25,6 +39,9 @@ export interface RestTimerViewState {
   remainingMs: number;
   durationSeconds: number;
   defaultRestSeconds: number;
+  soundEnabled: boolean;
+  vibrationEnabled: boolean;
+  nativeCapabilities: TimerNotificationCapabilities | null;
   setId: number | null;
   setNumber: number | null;
   exerciseName: string | null;
@@ -138,15 +155,24 @@ export function useRestTimer({
   session,
   blockedSetIds = [],
   isReady = true,
+  notificationTitle = 'Rest complete',
+  notificationBody = 'Ready for the next set',
   storage = getDefaultStorage(),
 }: UseRestTimerOptions) {
   const blockedSet = new Set(blockedSetIds);
   const [initialLoad] = useState(() => {
     const settings = loadRestTimerSettings(storage);
+    const alerts = loadRestTimerAlertSettings(storage);
     const state = loadRestTimerState(session.id, storage);
-    return { settings, state };
+    return { settings, alerts, state };
   });
   const [defaultRestSeconds, setDefaultRestSeconds] = useState<number>(initialLoad.settings.value);
+  const [soundEnabled, setSoundEnabledState] = useState<boolean>(initialLoad.alerts.soundEnabled);
+  const [vibrationEnabled, setVibrationEnabledState] = useState<boolean>(
+    initialLoad.alerts.vibrationEnabled,
+  );
+  const [nativeCapabilities, setNativeCapabilities] =
+    useState<TimerNotificationCapabilities | null>(null);
   const [storageError, setStorageError] = useState<string | null>(
     initialLoad.settings.error ?? initialLoad.state.error,
   );
@@ -459,6 +485,49 @@ export function useRestTimer({
     [storage],
   );
 
+  const updateAlertSettings = useCallback(
+    (next: { soundEnabled?: boolean; vibrationEnabled?: boolean }) => {
+      const resolvedSound = next.soundEnabled ?? soundEnabled;
+      const resolvedVibration = next.vibrationEnabled ?? vibrationEnabled;
+      setSoundEnabledState(resolvedSound);
+      setVibrationEnabledState(resolvedVibration);
+      const res = saveRestTimerAlertSettings(
+        { soundEnabled: resolvedSound, vibrationEnabled: resolvedVibration },
+        storage,
+      );
+      if (!res.ok) {
+        setStorageError(res.error);
+      }
+    },
+    [soundEnabled, storage, vibrationEnabled],
+  );
+
+  const refreshNativeCapabilities = useCallback(async () => {
+    if (!isNativeAndroid()) return;
+    const caps = await checkTimerNotificationCapabilities();
+    setNativeCapabilities(caps);
+  }, []);
+
+  const requestNativePermissions = useCallback(async () => {
+    if (!isNativeAndroid()) return;
+    const caps = await requestTimerPermissions();
+    setNativeCapabilities(caps);
+  }, []);
+
+  const openNativeExactAlarms = useCallback(async () => {
+    if (!isNativeAndroid()) return;
+    const caps = await openExactAlarmSettings();
+    setNativeCapabilities(caps);
+  }, []);
+
+  useEffect(() => {
+    void refreshNativeCapabilities();
+    if (!isNativeAndroid()) return;
+    const refresh = () => { if (document.visibilityState==='visible') void refreshNativeCapabilities() };
+    document.addEventListener('visibilitychange',refresh);
+    return ()=>document.removeEventListener('visibilitychange',refresh);
+  }, [refreshNativeCapabilities]);
+
   const remainingMs =
     timerState.status === 'running' && timerState.deadlineAt !== null
       ? Math.max(0, timerState.deadlineAt - nowMs)
@@ -467,12 +536,122 @@ export function useRestTimer({
         : 0;
   const remainingSeconds = Math.ceil(remainingMs / 1000);
 
+  const prevNativeStatusRef = useRef<RestTimerStatus>(timerState.status);
+  const lastScheduledDeadlineRef = useRef<number | null>(null);
+  const lastConfigRef = useRef('');
+  const nativeScheduledRef = useRef<boolean>(false);
+  const notifiedDeadlinesRef = useRef<Set<number>>(new Set());
+
+  useEffect(() => {
+    return () => {
+      if (isNativeAndroid() && lastScheduledDeadlineRef.current !== null) {
+        lastScheduledDeadlineRef.current = null;
+        nativeScheduledRef.current = false;
+        void cancelRestTimerNotification();
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    const prevStatus = prevNativeStatusRef.current;
+    prevNativeStatusRef.current = timerState.status;
+
+    if (!isNativeAndroid()) {
+      lastScheduledDeadlineRef.current = null;
+      nativeScheduledRef.current = false;
+      if (timerState.status === 'completed' && prevStatus === 'running') {
+        const deadlineKey = timerState.updatedAt;
+        if (!notifiedDeadlinesRef.current.has(deadlineKey)) {
+          notifiedDeadlinesRef.current.add(deadlineKey);
+          if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+            void triggerForegroundCompletionFeedback({ soundEnabled, vibrationEnabled });
+          }
+        }
+      }
+      return;
+    }
+
+    if (timerState.status === 'running' && timerState.deadlineAt !== null) {
+      const deadline = timerState.deadlineAt;
+      const config = JSON.stringify([soundEnabled,vibrationEnabled,notificationTitle,notificationBody,
+        nativeCapabilities?.notifications,nativeCapabilities?.exactAlarm]);
+      if (deadline > Date.now() && (lastScheduledDeadlineRef.current !== deadline || lastConfigRef.current !== config)) {
+        lastConfigRef.current = config;
+        lastScheduledDeadlineRef.current = deadline;
+        nativeScheduledRef.current = false;
+        const body = timerState.exerciseName
+          ? timerState.setNumber !== null
+            ? `${timerState.exerciseName} · #${timerState.setNumber}`
+            : timerState.exerciseName
+          : notificationBody;
+        void scheduleRestTimerNotification({
+          deadlineAt: deadline,
+          title: notificationTitle,
+          body,
+          soundEnabled,
+          vibrationEnabled,
+          extra: {
+            sessionId: timerState.sessionId,
+            setId: timerState.setId,
+          },
+        }).then((res) => {
+          if (lastScheduledDeadlineRef.current === deadline && lastConfigRef.current === config) {
+            nativeScheduledRef.current = res.ok && nativeCapabilities?.notifications==='granted';
+          }
+        });
+      }
+      return;
+    }
+
+    if (timerState.status === 'paused' || timerState.status === 'idle') {
+      if (lastScheduledDeadlineRef.current !== null) {
+        lastScheduledDeadlineRef.current = null;
+        nativeScheduledRef.current = false;
+        void cancelRestTimerNotification();
+      }
+      return;
+    }
+
+    if (timerState.status === 'completed' && prevStatus === 'running') {
+      const scheduledDeadline = lastScheduledDeadlineRef.current;
+      const wasNativelyScheduled = nativeScheduledRef.current;
+      lastScheduledDeadlineRef.current = null;
+      nativeScheduledRef.current = false;
+
+      // Single signal coordinator: when the native OS notification was scheduled,
+      // it delivers the single sound/vibration alert. Never play a second JS alert.
+      if (!wasNativelyScheduled) {
+        const key = scheduledDeadline ?? timerState.updatedAt;
+        const delayMs = scheduledDeadline !== null ? Date.now() - scheduledDeadline : 0;
+        const isVisible = typeof document === 'undefined' || document.visibilityState === 'visible';
+        if (!notifiedDeadlinesRef.current.has(key) && isVisible && delayMs <= 2000) {
+          notifiedDeadlinesRef.current.add(key);
+          void triggerForegroundCompletionFeedback({ soundEnabled, vibrationEnabled });
+        }
+      }
+    }
+  }, [
+    soundEnabled,
+    notificationTitle, notificationBody, nativeCapabilities,
+    timerState.deadlineAt,
+    timerState.exerciseName,
+    timerState.sessionId,
+    timerState.setId,
+    timerState.setNumber,
+    timerState.status,
+    timerState.updatedAt,
+    vibrationEnabled,
+  ]);
+
   const viewState: RestTimerViewState = {
     status: timerState.status,
     remainingSeconds,
     remainingMs,
     durationSeconds: timerState.durationSeconds,
     defaultRestSeconds,
+    soundEnabled,
+    vibrationEnabled,
+    nativeCapabilities,
     setId: timerState.setId,
     setNumber: timerState.setNumber,
     exerciseName: timerState.exerciseName,
@@ -486,5 +665,8 @@ export function useRestTimer({
     skip,
     dismissCompleted,
     updateDefaultRestSeconds,
+    updateAlertSettings,
+    requestNativePermissions,
+    openNativeExactAlarms,
   };
 }

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
+import { useVisibleWorkout } from '../native/homeWidgets';
 import { Ban, CheckCircle2, Plus, RefreshCw } from 'lucide-react';
 import { useTelegramBackButton } from '../api/telegram';
 import { useI18n } from '../i18n-provider';
@@ -93,6 +94,8 @@ export default function ActiveSessionScreen({
     session: effectiveSession,
     blockedSetIds: blockedCompletionSetIds,
     isReady: gym.isDraftsHydrated,
+    notificationTitle: t('Отдых завершён'),
+    notificationBody: t('Можно начинать следующий подход'),
   });
   const systemExerciseIds = useSystemExerciseIds(
     effectiveSession.exercises.some(
@@ -126,6 +129,7 @@ export default function ActiveSessionScreen({
     const defaultId = getDefaultExerciseId(sortedExercises);
     return sortedExercises.find((ex) => ex.id === defaultId) ?? sortedExercises[0];
   }, [selectedExerciseId, sortedExercises]);
+  useVisibleWorkout(effectiveSession,activeExercise?.id);
 
   // Only a confirmation explicitly bound to the currently displayed session.id is valid.
   const activeConfirmation =
@@ -451,6 +455,9 @@ export default function ActiveSessionScreen({
         remainingSeconds={restTimer.remainingSeconds}
         durationSeconds={restTimer.durationSeconds}
         defaultRestSeconds={restTimer.defaultRestSeconds}
+        soundEnabled={restTimer.soundEnabled}
+        vibrationEnabled={restTimer.vibrationEnabled}
+        nativeCapabilities={restTimer.nativeCapabilities}
         setNumber={restTimer.setNumber}
         exerciseName={restTimer.exerciseName}
         storageError={restTimer.storageError}
@@ -459,6 +466,9 @@ export default function ActiveSessionScreen({
         onSkip={restTimer.skip}
         onDismissCompleted={restTimer.dismissCompleted}
         onChangeDefaultSeconds={restTimer.updateDefaultRestSeconds}
+        onChangeAlertSettings={restTimer.updateAlertSettings}
+        onRequestNativePermissions={() => void restTimer.requestNativePermissions()}
+        onOpenNativeExactAlarms={() => void restTimer.openNativeExactAlarms()}
       />
 
       <GymExerciseStrip

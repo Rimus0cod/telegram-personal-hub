@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n-provider';
+import GymSetRow from './GymSetRow';
 import ActiveSessionScreen from '../ActiveSessionScreen';
 import type { SessionDetail, SessionPreviousResults, SessionSet } from '../types';
 import { resetGymSessionControllersForTests } from './gymSessionStore';
@@ -148,6 +149,27 @@ describe('Workout 1.0.3b.4.3.2 — Exercise Workspace & Set Logging', () => {
     }
     vi.useRealTimers();
     vi.restoreAllMocks();
+  });
+
+  it('fills only empty fields, preserves zero, edits notes and respects closing locks',()=>{
+    const update=vi.fn();
+    const props={setItem:makeSet({actual_weight:0}),previousSet:{actual_weight:63,actual_reps:9},
+      previousWorkout:{actual_weight:81,actual_reps:7},isClosing:false,syncStatus:'saved' as const,
+      onUpdateFields:update,onFlushSet:vi.fn(),onToggleCompleted:vi.fn(),onRetryValidationBlocked:vi.fn()};
+    const row=(closing:boolean)=><I18nProvider initial="ru"><GymSetRow {...props} isClosing={closing}/></I18nProvider>;
+    const view=render(row(false));
+    for(const [title,reps] of [['Как в прошлом подходе',9],['По плану',8],['Как в прошлый раз',7]]){
+      fireEvent.click(screen.getByText(title));
+      expect(update).toHaveBeenLastCalledWith(101,{actual_reps:reps});
+    }
+    fireEvent.click(screen.getByLabelText('Правка подхода #1'));
+    fireEvent.click(screen.getByText('+2,5 кг'));
+    expect(update).toHaveBeenLastCalledWith(101,{actual_weight:2.5});
+    fireEvent.change(screen.getByLabelText('Заметка к подходу #1'),{target:{value:'Плечо'}});
+    expect(update).toHaveBeenLastCalledWith(101,{notes:'Плечо'});
+    view.rerender(row(true));
+    expect(screen.getByText('По плану').closest('button')).toBeDisabled();
+    expect(screen.getByLabelText('Заметка к подходу #1')).toBeDisabled();
   });
 
   it('displays selected exercise, sorts sets by set_number, shows target values and empty states, and switches exercises', async () => {

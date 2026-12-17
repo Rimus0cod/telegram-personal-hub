@@ -1,5 +1,5 @@
 import { memo, useEffect, useState } from 'react';
-import { Check, ChevronDown, ChevronUp, RefreshCw, Trash2 } from 'lucide-react';
+import { Check, ChevronDown, ChevronUp, RefreshCw, Trash2, Pencil, Copy } from 'lucide-react';
 import { useI18n } from '../../i18n-provider';
 import {
   formatRepRange,
@@ -37,7 +37,11 @@ function formatEditableNumber(value: number | null): string {
   return value === null ? '' : String(value);
 }
 
+type Result = Pick<SessionSet, 'actual_reps'|'actual_weight'>;
+
 export interface GymSetRowProps {
+  previousSet?: Result;
+  previousWorkout?: Result;
   setItem: SessionSet;
   syncStatus: GymSyncStatus;
   isClosing: boolean;
@@ -58,6 +62,8 @@ export interface GymSetRowProps {
 
 const GymSetRow = memo(function GymSetRow({
   setItem,
+  previousSet,
+  previousWorkout,
   syncStatus,
   isClosing,
   isRateLimited = false,
@@ -76,6 +82,7 @@ const GymSetRow = memo(function GymSetRow({
 }: GymSetRowProps) {
   const { t, formatNumber } = useI18n();
 
+  const [editing,setEditing] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
 
   const [focusedField, setFocusedField] = useState<SetInputField | null>(null);
@@ -225,6 +232,19 @@ const GymSetRow = memo(function GymSetRow({
     }
   }
 
+  const actionsLocked = isRowLocked || Boolean(conflict || validationBlocked) || confirmDeleteOpen;
+  const number = formatNumber(setItem.set_number);
+  function fill(source: Result | undefined, label: string) {
+    if (!source || setItem.completed) return null;
+    const patch: Partial<Result> = {};
+    if (setItem.actual_weight === null && source.actual_weight !== null) patch.actual_weight = source.actual_weight;
+    if (setItem.actual_reps === null && source.actual_reps !== null) patch.actual_reps = source.actual_reps;
+    if (!Object.keys(patch).length) return null;
+    return <button type="button" disabled={actionsLocked} className="secondary-button compact"
+      aria-label={label+' · #'+number} onClick={()=>onUpdateFields(setItem.id,patch)}>
+      <Copy size={14}/>{label}
+    </button>;
+  }
   const displayedError =
     deleteState?.errorMessage ?? validationBlocked?.errorMessage ?? setError ?? localError;
 
@@ -415,7 +435,14 @@ const GymSetRow = memo(function GymSetRow({
         </label>
       </div>
 
-      <div className="gym-set-extra-toggle-row">
+      <div className="gym-set-extra-toggle-row gym-tools">
+        {fill(previousSet,t('Как в прошлом подходе'))}
+        {fill(previousWorkout,t('Как в прошлый раз'))}
+        {fill({actual_weight:setItem.target_weight,actual_reps:setItem.target_reps_min??setItem.target_reps_max},t('По плану'))}
+        <button type="button" className="secondary-button compact" aria-expanded={editing}
+          aria-label={t('Правка подхода #{num}',{num:number})} onClick={()=>setEditing(v=>!v)}>
+          <Pencil size={15}/>{t('Правка')}
+        </button>
         <button
           type="button"
           className="secondary-button compact gym-touch-target"
@@ -497,7 +524,28 @@ const GymSetRow = memo(function GymSetRow({
         </div>
       )}
 
-      {setItem.notes && <p className="workout-muted">{setItem.notes}</p>}
+      {editing && <div className="gym-adjust">
+        <div>
+          {([-2.5,2.5,-1,1] as const).map(delta=>{
+            const weight=Math.abs(delta)>1;
+            const current=weight?setItem.actual_weight:setItem.actual_reps;
+            const next=Number(((current??0)+delta).toFixed(3));
+            const label=(delta>0?'+':'')+formatNumber(delta)+' '+(weight?t('кг'):t('повт.'));
+            return <button type="button" key={delta} className="secondary-button compact"
+              aria-label={label+' · #'+number}
+              disabled={actionsLocked||next<0||next>(weight?1000:100)}
+              onClick={()=>onUpdateFields(setItem.id,weight?{actual_weight:next}:{actual_reps:next})}>
+              {label}
+            </button>
+          })}
+        </div>
+        <textarea disabled={actionsLocked} rows={2} maxLength={4000}
+          aria-label={t('Заметка к подходу #{num}',{num:number})}
+          placeholder={t('Заметка к подходу')} value={setItem.notes??''}
+          onChange={e=>onUpdateFields(setItem.id,{notes:e.target.value||null})}
+          onBlur={()=>{if(!actionsLocked)void onFlushSet(setItem.id)}}/>
+      </div>}
+      {!editing && setItem.notes && <p className="workout-muted">{setItem.notes}</p>}
 
       {displayedError && (
         <div className="gym-set-error" role="alert">

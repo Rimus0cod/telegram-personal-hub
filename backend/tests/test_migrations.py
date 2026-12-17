@@ -16,7 +16,7 @@ import pytest
 
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
-HEAD = "0018_session_integrity"
+HEAD = "0021_food_favorites"
 LEGACY_REVISION = "0002_add_last_city"
 
 
@@ -793,6 +793,49 @@ CREATE INDEX custom_owner_index ON notes (user_id);
 # `Base.metadata` and of the SQLAlchemy models: if a migration and the models
 # drift apart, this test fails instead of silently accepting either side.
 _EXPECTED_SCHEMA = {
+    "mobile_auth_challenges": {
+        "columns": {
+            "id": ("INTEGER", False, None),
+            "challenge_id": ("VARCHAR(64)", False, None),
+            "nonce_hash": ("VARCHAR(64)", False, None),
+            "code_challenge": ("VARCHAR(128)", False, None),
+            # Fresh installs create these tables in 0001 with ORM-side defaults.
+            # The SQL defaults in 0019 apply only when upgrading older databases.
+            "device_name": ("VARCHAR(120)", False, None),
+            "status": ("VARCHAR(16)", False, None),
+            "user_id": ("INTEGER", True, None),
+            "created_at": ("DATETIME", False, None),
+            "expires_at": ("DATETIME", False, None),
+            "approved_at": ("DATETIME", True, None),
+            "consumed_at": ("DATETIME", True, None),
+        },
+        "indexes": {
+            "ix_mobile_auth_challenges_challenge_id": (("challenge_id",), True),
+            "ix_mobile_auth_challenges_nonce_hash": (("nonce_hash",), True),
+            "ix_mobile_auth_challenges_user_id": (("user_id",), False),
+        },
+    },
+    "user_sessions": {
+        "columns": {
+            "id": ("INTEGER", False, None),
+            "user_id": ("INTEGER", False, None),
+            "device_name": ("VARCHAR(120)", False, None),
+            "access_token_hash": ("VARCHAR(64)", False, None),
+            "refresh_token_hash": ("VARCHAR(64)", False, None),
+            "previous_refresh_token_hash": ("VARCHAR(64)", True, None),
+            "access_expires_at": ("DATETIME", False, None),
+            "refresh_expires_at": ("DATETIME", False, None),
+            "revoked_at": ("DATETIME", True, None),
+            "created_at": ("DATETIME", False, None),
+            "last_used_at": ("DATETIME", False, None),
+        },
+        "indexes": {
+            "ix_user_sessions_user_id": (("user_id",), False),
+            "ix_user_sessions_access_token_hash": (("access_token_hash",), True),
+            "ix_user_sessions_refresh_token_hash": (("refresh_token_hash",), True),
+            "ix_user_sessions_previous_refresh_token_hash": (("previous_refresh_token_hash",), False),
+        },
+    },
     "users": {
         "columns": {
             "id": ("INTEGER", False, None),
@@ -845,6 +888,24 @@ _EXPECTED_SCHEMA = {
             "ix_tasks_user_completed": (("user_id", "completed"), False),
             "ix_tasks_scheduled_date": (("scheduled_date",), False),
         },
+    },
+    "food_favorites": {
+        "columns": {
+            "id": ("INTEGER", False, None),
+            "user_id": ("INTEGER", False, None),
+            "food_key": ("VARCHAR(64)", False, None),
+            "snapshot": ("JSON", False, None),
+        },
+        "indexes": {"uq_favorite_user_key": (("user_id", "food_key"), True)},
+    },
+    "body_weights": {
+        "columns": {
+            "id": ("INTEGER", False, None),
+            "user_id": ("INTEGER", False, None),
+            "day": ("VARCHAR(10)", False, None),
+            "grams": ("INTEGER", False, None),
+        },
+        "indexes": {"uq_body_weights_user_day": (("user_id", "day"), True)},
     },
     "daily_journals": {
         "columns": {
@@ -2646,6 +2707,24 @@ _PG_EXPECTED_SCHEMA = {
             "ix_tasks_user_completed": (("user_id", "completed"), False),
             "ix_tasks_scheduled_date": (("scheduled_date",), False),
         },
+    },
+    "food_favorites": {
+        "columns": {
+            "id": ("INTEGER", False, "<sequence>"),
+            "user_id": ("INTEGER", False, None),
+            "food_key": ("VARCHAR(64)", False, None),
+            "snapshot": ("JSON", False, None),
+        },
+        "indexes": {"uq_favorite_user_key": (("user_id", "food_key"), True)},
+    },
+    "body_weights": {
+        "columns": {
+            "id": ("INTEGER", False, "<sequence>"),
+            "user_id": ("INTEGER", False, None),
+            "day": ("VARCHAR(10)", False, None),
+            "grams": ("INTEGER", False, None),
+        },
+        "indexes": {"uq_body_weights_user_day": (("user_id", "day"), True)},
     },
     "daily_journals": {
         "columns": {

@@ -1,0 +1,257 @@
+import base64
+import hashlib
+import hmac
+import json
+import secrets
+import time
+from urllib.parse import parse_qsl, urlparse
+
+import pytest
+from alembic import command
+from alembic.config import Config
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, inspect
+from sqlalchemy.orm import sessionmaker
+
+from app.core import config as app_config
+from app.database import get_db
+from app.main import app as fastapi_app
+from app.models.models import User
+
+
+@pytest.fixture()
+def auth_client(sqlite_engine):
+    Session = sessionmaker(bind=sqlite_engine, autoflush=False, expire_on_commit=False)
+    db = Session()
+    fastapi_app.dependency_overrides[get_db] = lambda: db
+    client = TestClient(fastapi_app)
+    try:
+        yield client, db
+    finally:
+        fastapi_app.dependency_overrides.clear()
+        db.close()
+
+
+def _pkce_pair():
+    verifier = secrets.token_urlsafe(48)
+    digest = hashlib.sha256(verifier.encode("ascii")).digest()
+    challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+    return verifier, challenge
+
+
+def _sign_bot_payload(payload: dict, bot_token: str) -> tuple[bytes, dict[str, str]]:
+    raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    ts = str(int(time.time()))
+    sig = hmac.new(bot_token.encode("utf-8"), f"{ts}.".encode("utf-8") + raw, hashlib.sha256).hexdigest()
+    return raw, {
+        "Content-Type": "application/json",
+        "X-Bot-Timestamp": ts,
+        "X-Bot-Signature": sig,
+    }
+
+
+def _complete_mobile_login(client, monkeypatch, tg_user: dict, bot_token: str = "test-bot-token"):
+    monkeypatch.setattr(app_config, "BOT_TOKEN", bot_token)
+    monkeypatch.setattr(app_config, "BOT_USERNAME", "PersonalHubTestBot")
+    verifier, challenge = _pkce_pair()
+
+    start_res = client.post(
+        "/api/v1/auth/mobile/start",
+        json={
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+            "device_name": "SM-S931B",
+        },
+    )
+    assert start_res.status_code == 200, start_res.text
+    start_data = start_res.json()
+    challenge_id = start_data["challenge_id"]
+    parsed_url = urlparse(start_data["bot_url"])
+    start_param = dict(parse_qsl(parsed_url.query))["start"]
+    assert start_param.startswith("auth_")
+    nonce = start_param[5:]
+
+    raw_body, headers = _sign_bot_payload(
+        {"nonce": nonce, "approved": True, "telegram_user": tg_user},
+        bot_token,
+    )
+    approve_res = client.post("/api/v1/auth/mobile/approve", content=raw_body, headers=headers)
+    assert approve_res.status_code == 200, approve_res.text
+    assert approve_res.json()["status"] == "approved"
+
+    status_res = client.get(f"/api/v1/auth/mobile/status/{challenge_id}")
+    assert status_res.status_code == 200
+    assert status_res.json()["status"] == "approved"
+
+    exchange_res = client.post(
+        "/api/v1/auth/mobile/exchange",
+        json={"challenge_id": challenge_id, "code_verifier": verifier},
+    )
+    assert exchange_res.status_code == 200, exchange_res.text
+    return exchange_res.json(), verifier
+
+
+def test_mobile_auth_links_existing_user_and_isolates_accounts(auth_client, monkeypatch):
+    client, db = auth_client
+    existing = User(telegram_id=987654321, username="alex", first_name="Alex", last_name="K")
+    db.add(existing)
+    db.commit()
+    db.refresh(existing)
+    existing_id = existing.id
+
+    tokens_a, _ = _complete_mobile_login(
+        client,
+        monkeypatch,
+        {"id": 987654321, "username": "alex", "first_name": "Alex", "last_name": "K"},
+    )
+    assert tokens_a["user"]["id"] == existing_id
+    assert db.query(User).filter(User.telegram_id == 987654321).count() == 1
+
+    # Access protected endpoints with Bearer token.
+    me_res = client.get(
+        "/api/v1/auth/me",
+        headers={"Authorization": f"Bearer {tokens_a['access_token']}"},
+    )
+    assert me_res.status_code == 200
+    assert me_res.json()["id"] == existing_id
+
+    note_res = client.post(
+        "/api/v1/notes",
+        json={"title": "User A private note", "content": "secret"},
+        headers={"Authorization": f"Bearer {tokens_a['access_token']}"},
+    )
+    assert note_res.status_code == 201
+
+    # Second distinct Telegram user gets isolated account and cannot see User A's note.
+    tokens_b, _ = _complete_mobile_login(
+        client,
+        monkeypatch,
+        {"id": 111222333, "username": "bob", "first_name": "Bob"},
+    )
+    assert tokens_b["user"]["id"] != existing_id
+
+    notes_b = client.get(
+        "/api/v1/notes",
+        headers={"Authorization": f"Bearer {tokens_b['access_token']}"},
+    )
+    assert notes_b.status_code == 200
+    assert notes_b.json() == []
+
+
+def test_mobile_auth_rejects_bad_pkce_and_bad_bot_signature(auth_client, monkeypatch):
+    client, _ = auth_client
+    monkeypatch.setattr(app_config, "BOT_TOKEN", "test-bot-token")
+    monkeypatch.setattr(app_config, "BOT_USERNAME", "PersonalHubTestBot")
+    verifier, challenge = _pkce_pair()
+
+    start_res = client.post(
+        "/api/v1/auth/mobile/start",
+        json={"code_challenge": challenge, "code_challenge_method": "S256"},
+    )
+    assert start_res.status_code == 200
+    challenge_id = start_res.json()["challenge_id"]
+    nonce = dict(parse_qsl(urlparse(start_res.json()["bot_url"]).query))["start"][5:]
+
+    # Bad bot signature must be rejected.
+    bad_approve = client.post(
+        "/api/v1/auth/mobile/approve",
+        json={"nonce": nonce, "approved": True, "telegram_user": {"id": 555, "first_name": "X"}},
+        headers={"X-Bot-Timestamp": str(int(time.time())), "X-Bot-Signature": "deadbeef"},
+    )
+    assert bad_approve.status_code == 401
+
+    # Valid bot approval.
+    raw_body, headers = _sign_bot_payload(
+        {"nonce": nonce, "approved": True, "telegram_user": {"id": 555, "first_name": "X"}},
+        "test-bot-token",
+    )
+    assert client.post("/api/v1/auth/mobile/approve", content=raw_body, headers=headers).status_code == 200
+
+    # Wrong PKCE verifier must fail.
+    wrong_verifier, _ = _pkce_pair()
+    bad_exchange = client.post(
+        "/api/v1/auth/mobile/exchange",
+        json={"challenge_id": challenge_id, "code_verifier": wrong_verifier},
+    )
+    assert bad_exchange.status_code == 401
+
+    # Correct verifier succeeds once, second exchange fails.
+    ok_exchange = client.post(
+        "/api/v1/auth/mobile/exchange",
+        json={"challenge_id": challenge_id, "code_verifier": verifier},
+    )
+    assert ok_exchange.status_code == 200
+    replay_exchange = client.post(
+        "/api/v1/auth/mobile/exchange",
+        json={"challenge_id": challenge_id, "code_verifier": verifier},
+    )
+    assert replay_exchange.status_code == 409
+
+
+def test_mobile_auth_refresh_rotation_reuse_detection_and_logout(auth_client, monkeypatch):
+    client, _ = auth_client
+    tokens, _ = _complete_mobile_login(
+        client,
+        monkeypatch,
+        {"id": 444555666, "first_name": "Rotator"},
+    )
+
+    refresh_res = client.post(
+        "/api/v1/auth/mobile/refresh",
+        json={"refresh_token": tokens["refresh_token"]},
+    )
+    assert refresh_res.status_code == 200
+    rotated = refresh_res.json()
+    assert rotated["access_token"] != tokens["access_token"]
+    assert rotated["refresh_token"] != tokens["refresh_token"]
+
+    # Reusing the old refresh token revokes the session.
+    reuse_res = client.post(
+        "/api/v1/auth/mobile/refresh",
+        json={"refresh_token": tokens["refresh_token"]},
+    )
+    assert reuse_res.status_code == 401
+
+    # Even the rotated access token is now revoked.
+    me_after_reuse = client.get(
+        "/api/v1/auth/me",
+        headers={"Authorization": f"Bearer {rotated['access_token']}"},
+    )
+    assert me_after_reuse.status_code == 401
+
+    # Fresh login + explicit logout revokes access token.
+    tokens2, _ = _complete_mobile_login(
+        client,
+        monkeypatch,
+        {"id": 444555666, "first_name": "Rotator"},
+    )
+    logout_res = client.post(
+        "/api/v1/auth/mobile/logout",
+        headers={"Authorization": f"Bearer {tokens2['access_token']}"},
+    )
+    assert logout_res.status_code == 204
+    me_after_logout = client.get(
+        "/api/v1/auth/me",
+        headers={"Authorization": f"Bearer {tokens2['access_token']}"},
+    )
+    assert me_after_logout.status_code == 401
+
+
+def test_alembic_0019_migration_creates_mobile_auth_tables(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    db_file = tmp_path / "mig_0019.db"
+    db_url = f"sqlite:///{db_file}"
+    env = {**os.environ, "DATABASE_URL": db_url}
+    subprocess.run(
+        [sys.executable, "-m", "alembic", "upgrade", "head"],
+        check=True,
+        env=env,
+    )
+
+    engine = create_engine(db_url)
+    inspector = inspect(engine)
+    assert inspector.has_table("mobile_auth_challenges")
+    assert inspector.has_table("user_sessions")

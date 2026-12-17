@@ -185,7 +185,7 @@
 .sheet-head b { display: block; font-size: 16px; }
 .sheet-head small { display: block; margin-top: 1px; font-size: 10px; }
 .sheet-body { display: grid; grid-auto-rows: max-content; flex: 1 1 auto; min-height: 0; gap: 9px; overflow: auto; overscroll-behavior: contain; padding: 0 15px 12px; }
-.sheet-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; padding: 9px 15px calc(11px + env(safe-area-inset-bottom)); border-top: 1px solid var(--border); background: var(--surface); }
+.sheet-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; padding: 9px 15px calc(11px + var(--safe-bottom) + var(--ime-bottom)); border-top: 1px solid var(--border); background: var(--surface); }
 .sheet-actions .secondary-button { min-width: 0; min-height: 42px; padding-inline: 8px; font-size: 11px; line-height: 1.2; overflow-wrap: anywhere; }
 .sheet-actions .secondary-button:last-child { grid-column: 1 / -1; }
 
@@ -234,8 +234,9 @@
 @media (max-height: 480px) {
   .food-sheet .nutrition-search { position: static; }
 }
-.food-results { display: grid; min-height: 120px; }
+.food-results { display: grid; align-content:start; min-height:58px; }
 .food-results > button {
+  min-height:54px;
   display: flex;
   align-items: center;
   gap: 7px;
@@ -373,7 +374,7 @@
 }
 .community-product-form details { font-size: 10px; }
 .community-product-form pre { max-height: 100px; overflow: auto; white-space: pre-wrap; font-size: 10px; }
-.recipe-total { display: grid; gap: 8px; padding: 9px 15px calc(11px + env(safe-area-inset-bottom)); border-top: 1px solid var(--border); background: var(--surface); }
+.recipe-total { display: grid; gap: 8px; padding: 9px 15px calc(11px + var(--safe-bottom) + var(--ime-bottom)); border-top: 1px solid var(--border); background: var(--surface); }
 .recipe-total > div:first-child { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .recipe-total > div:first-child > b { font-size: 15px; }
 .recipe-total > div:first-child > small { font-size: 10px; }
@@ -414,10 +415,29 @@
 }
 
 @media (max-width: 380px) {
-  .sheet { min-height: 0; max-height: calc(100dvh - env(safe-area-inset-top)); border-radius: 18px 18px 0 0; }
+  .sheet { min-height: 0; max-height: calc(100dvh - var(--safe-top)); border-radius: 18px 18px 0 0; }
   .sheet-head { padding: 12px 13px 8px; }
   .sheet-body { gap: 8px; padding-inline: 12px; }
   .sheet-actions { gap: 6px; padding-inline: 12px; }
   .sheet-actions .secondary-button { min-height: 44px; }
   .food-results > button { gap: 8px; padding-block: 10px; }
 }
+
+.food-source-tabs { grid-template-columns:repeat(3,minmax(0,1fr)) }
+.food-source-tabs button { min-height:42px; padding:5px 2px; font-size:clamp(11px,3.1vw,13px); gap:3px; overflow-wrap:anywhere }
+.food-source-tabs small { min-width:15px; padding:0 2px }
+.meal-heading { display:flex; gap:4px; align-items:center; min-width:0 }
+.meal-heading b { min-width:0; overflow-wrap:anywhere }
+.food-star { display:grid; place-items:center; color:var(--muted); min-width:40px; height:40px; padding:0; border-radius:12px }
+.food-star[aria-pressed=true] { color:color-mix(in srgb,#efa729 85%,var(--text)) }
+.food-star:active { background:var(--accent-soft) }
+.fav-warning { display:flex; align-items:center; justify-content:space-between; font-size:12px; color:var(--danger) }
+.fav-warning button { min-height:40px; color:var(--accent-strong) }
+.food-week-bars { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:3px; margin:10px 0 }
+.food-week-bars button { display:grid; min-width:0; justify-items:center; align-content:end; gap:5px; padding:6px 0; font-size:11px; border-radius:9px }
+.food-week-bars button[aria-pressed=true] { background:var(--accent-soft) }
+.food-week-bars i { border-radius:5px; background:var(--accent-strong); width:54% }
+.food-week > small { display:block; color:var(--muted); padding-inline:8px }
+.week-means { display:flex; flex-wrap:wrap; gap:5px; justify-content:space-between; padding:8px; font-size:12px }
+.week-means b { display:block }
+@media(max-width:365px){.food-source-tabs small{display:none}.meal-heading{flex-wrap:wrap}.food-week-bars button{font-size:10px}}
