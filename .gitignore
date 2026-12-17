@@ -18,3 +18,4 @@ frontend/android/.gradle/
 frontend/android/local.properties
 frontend/android/captures/
 frontend/android/.idea/
+/android-releases/

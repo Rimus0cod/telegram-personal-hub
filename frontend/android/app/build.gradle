@@ -7,8 +7,8 @@ android {
         applicationId "ua.pp.telegramhub.gym"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 6
-        versionName "1.3.0"
+        versionCode 8
+        versionName "1.3.2"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -18,6 +18,12 @@ android {
     }
     testOptions.unitTests.includeAndroidResources = true
     buildTypes {
+        // Preserve the certificate used by the existing USB installs, without debug mode.
+        personal {
+            debuggable false
+            signingConfig signingConfigs.debug
+            matchingFallbacks = ['release']
+        }
         release {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'

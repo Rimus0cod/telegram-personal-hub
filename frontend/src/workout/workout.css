@@ -29,7 +29,7 @@
   border-radius: calc(var(--radius) - 4px);
   color: var(--muted);
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 500;
   line-height: 1.2;
   overflow-wrap: anywhere;
 }
@@ -38,27 +38,29 @@
 .workout-subtabs button.active {
   background: var(--accent-soft);
   color: var(--accent-strong);
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .workout-panel,
 .workout-detail {
   display: grid;
-  gap: 10px;
+  gap: 12px;
 }
 
 .workout-card,
 .workout-active-card {
   display: grid;
-  gap: 10px;
-  padding: 14px;
+  gap: 12px;
+  padding: 16px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--surface);
 }
 
 .workout-active-card {
-  background: linear-gradient(135deg, var(--accent-soft), var(--surface) 72%);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  background: var(--surface);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--accent) 25%, transparent);
 }
 
 .workout-card-top {
@@ -85,7 +87,11 @@
   min-width: 0;
 }
 
-.workout-card-head svg,
+.workout-card-head svg {
+  flex: 0 0 auto;
+  color: var(--muted);
+}
+
 .workout-active-head svg {
   flex: 0 0 auto;
   color: var(--accent-strong);
@@ -95,15 +101,15 @@
 .workout-active-head h2 {
   margin: 0;
   font-size: 16px;
+  font-weight: 500;
 }
 
 .workout-eyebrow {
   display: block;
-  color: var(--accent-strong);
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0;
 }
 
 .workout-muted,
@@ -518,12 +524,15 @@ main.workout-main-fullscreen:has(.gym-exercise-strip) {
   display: grid;
   align-items: end;
   justify-items: center;
-  padding: 16px 16px calc(16px + var(--safe-bottom) + var(--ime-bottom));
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  padding: calc(12px + var(--safe-top)) 16px calc(16px + var(--safe-bottom) + var(--ime-bottom));
   background: rgba(15, 23, 42, 0.5);
   backdrop-filter: blur(4px);
 }
 
 .workout-confirm-dialog {
+  max-height: 100%;
+  overflow-y: auto;
   display: grid;
   gap: 12px;
   width: min(520px, 100%);
@@ -588,7 +597,9 @@ main.workout-main-fullscreen:has(.gym-exercise-strip) {
 /* Gym Mode 1.0.3b.4.3.1 — Shell & Navigation */
 .gym-header {
   position: sticky;
-  top: 0;
+  top: var(--safe-top);
+  margin-bottom: 0;
+  box-shadow: 0 calc(-1 * var(--safe-top)) var(--bg);
   z-index: 10;
   display: grid;
   gap: 8px;
@@ -1195,6 +1206,10 @@ main.workout-main-fullscreen:has(.gym-exercise-strip) {
   gap: 10px;
 }
 
+.workout-builder-row:has(> select) {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 225px), 1fr));
+}
+.workout-builder-row > select { font-size: 13px; }
 .workout-builder-row {
   display: grid;
   align-items: end;
@@ -1320,3 +1335,17 @@ main.workout-main-fullscreen:has(.gym-exercise-strip) {
 .gym-adjust .secondary-button.compact {padding:4px 1px;font-variant-numeric:tabular-nums}
 .gym-adjust textarea {min-height:64px;resize:vertical;font-size:14px}
 @media (max-width:365px){.gym-adjust > div{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+@media (max-width: 375px) {
+  .gym-header-right .workout-badge { display:none }
+  .gym-header-top { flex-wrap:nowrap }
+  .gym-header-top button { padding-inline:9px; font-size:12px; line-height:1.25 }
+  .gym-header-main { gap:4px }
+  .gym-header { gap:5px }
+}
+@media (max-height: 480px) {
+  .gym-header, .gym-exercise-strip { position:static; box-shadow:none }
+}
+.workout-active-screen:has(input:focus,textarea:focus) .gym-exercise-strip { position:static }
+.workout-active-screen:has(input:focus,textarea:focus) { padding-bottom:var(--ime-bottom) }
+.gym-set-row :is(input,textarea) { scroll-margin-block:150px 100px }

@@ -5,7 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.api import auth, focus, notes, tasks, progress, nutrition, planner, workouts
+from app.api import android_updates, auth, focus, notes, tasks, progress, nutrition, planner, workouts
 from app.core.config import CORS_ORIGINS
 from app.core.rate_limit import enforce_rate_limit
 from app.database import SessionLocal
@@ -26,7 +26,7 @@ _allowed_origins = list(dict.fromkeys([
 ]))
 app.add_middleware(CORSMiddleware,allow_origins=_allowed_origins,allow_credentials=True,allow_methods=["*"],allow_headers=["*"])
 app.include_router(auth.public_router, prefix="/api/v1")
-for module in (auth,progress,notes,tasks,focus,nutrition,planner,workouts): app.include_router(module.router,prefix="/api/v1",dependencies=[Depends(enforce_rate_limit)])
+for module in (android_updates,auth,progress,notes,tasks,focus,nutrition,planner,workouts): app.include_router(module.router,prefix="/api/v1",dependencies=[Depends(enforce_rate_limit)])
 @app.get("/health",tags=["health"])
 def health():
     try:

@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef, useLayoutEffect } from 'react';
 import { configureWidgets, useHomeWidgets } from './native/homeWidgets';
 import { App as CapacitorApp } from '@capacitor/app';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
@@ -13,7 +13,6 @@ import { request, type ApiError } from './api/client';
 import {
   getTelegramInitData,
   getTelegramUser,
-  getTelegramWebApp,
   initTelegramWebApp,
   useTelegramBackButton,
   useTelegramHomeScreen,
@@ -40,6 +39,7 @@ import {
 } from './api/mobileAuth';
 import { isNativeAndroid, cancelFocusTimerNotification } from './native/timerNotification';
 import { copyTextNative } from './native/nativeUtils';
+import AppUpdates from './native/AppUpdates';
 import HealthSteps from './native/HealthSteps';
 import AndroidLoginScreen from './native/AndroidLoginScreen';
 import AndroidTimerPilotScreen from './native/AndroidTimerPilotScreen';
@@ -66,17 +66,49 @@ function prepareNoteMarkdown(source:string){
  }
  return lines.join('\n');
 }
+function DeleteNoteDialog({entry,close,confirm}:{entry:Entry;close:()=>void;confirm:()=>void}) {
+ const {t}=useI18n();
+ const ref=useRef<HTMLDialogElement>(null);
+ useLayoutEffect(()=>{
+   const dialog=ref.current!;
+   dialog.showModal();
+   return ()=>dialog.close();
+ },[]);
+ return <dialog className="delete-note" ref={ref} aria-labelledby="delete-note-title"
+    onCancel={close} onClick={e=>{if(e.target===e.currentTarget)close()}}>
+   <div>
+     <h2 id="delete-note-title">{t('Удалить эту заметку?')}</h2>
+     <p>{entry.title}</p>
+     <div className="hub-row">
+       <button type="button" className="secondary-button" onClick={close}>{t('Отмена')}</button>
+       <button type="button" className="primary-button" onClick={confirm}>{t('Удалить')}</button>
+     </div>
+   </div>
+ </dialog>
+}
 export default function App(){
  const { t, language, setLanguage, formatDate, formatNumber } = useI18n();
  const { preference: themePref, setPreference: setThemePref } = useThemePreference();
  const [tab,setTab]=useState<Tab>('home'),[draft,setDraft]=useState(''),[noteContent,setNoteContent]=useState(''),[editingNote,setEditingNote]=useState<Entry|null>(null),[viewingNote,setViewingNote]=useState<Entry|null>(null),[searchText,setSearchText]=useState(''),[query,setQuery]=useState(''),[notice,setNotice]=useState('');
+ useEffect(()=>{
+   const rememberHeight=()=>{
+     document.documentElement.style.setProperty('--before-ime',window.innerHeight+'px');
+   };
+   const onFocus=(event:FocusEvent)=>{
+     if(event.relatedTarget instanceof HTMLInputElement || event.relatedTarget instanceof HTMLTextAreaElement)return;
+     if(event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement)rememberHeight();
+   };
+   document.addEventListener('focusin',onFocus);
+   return ()=>document.removeEventListener('focusin',onFocus);
+ },[]);
+ const [deleteEntry,setDeleteEntry]=useState<Entry|null>(null);
  const [preview,setPreview]=useState(false);
  const [openGoals,setOpenGoals]=useState(false);
  const [selectedDay,setSelectedDay]=useState<string|null>(null);
  const [fromPlan,setFromPlan]=useState(false);
  const day=useLocalDay();
  function go(next:Tab){
-   setNotice(''); setPreview(false); setOpenGoals(false); setViewingNote(null); setSelectedDay(null);
+   setNotice(''); setPreview(false); setOpenGoals(false); setViewingNote(null); setDeleteEntry(null); setSelectedDay(null);
    setFromPlan(false); setNoteComposerOpen(false); setTab(next); window.scrollTo(0,0);
  }
  function openDay(key:string){
@@ -86,7 +118,6 @@ export default function App(){
  const [diagTapCount,setDiagTapCount]=useState(0);
  const [noteComposerOpen,setNoteComposerOpen]=useState(false);
  const [workoutFullscreen,setWorkoutFullscreen]=useState(false);
- const telegram=getTelegramWebApp();
  const initData=getTelegramInitData();
  const [mobileAuth,setMobileAuth]=useState(()=>getMobileAuthSnapshot());
  useEffect(()=>{
@@ -146,7 +177,7 @@ export default function App(){
  const recent=latest.data?.items?.[0];
  const finishedToday=recent?.finished_at&&localDay(new Date(recent.finished_at))===day?recent:null;
  const openWidget=useCallback((target:string)=>{
-  setShowDiagnostics(false); setOpenGoals(false); setViewingNote(null); setNoteComposerOpen(false); setSelectedDay(null);
+  setShowDiagnostics(false); setOpenGoals(false); setViewingNote(null); setDeleteEntry(null); setNoteComposerOpen(false); setSelectedDay(null);
   setTab(target==='progress'?'progress':['nutrition','add','favorites'].includes(target)?'nutrition':'workout');
   window.scrollTo(0,0);
  },[]);
@@ -188,6 +219,10 @@ export default function App(){
  },[authToken,qc]);
  const inWorkoutFullscreen=tab==='workout'&&workoutFullscreen;
  function back(){
+  if(deleteEntry){setDeleteEntry(null);return true}
+  if(tab==='nutrition'&&document.querySelector('.sheet-backdrop,.dialog-backdrop')){
+    window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));return true
+  }
   const dialog=document.querySelector('dialog.time-dialog[open]');
   if(dialog){dialog.dispatchEvent(new Event('cancel'));return true}
   if(showDiagnostics){setShowDiagnostics(false);return true}
@@ -210,8 +245,7 @@ export default function App(){
  const updateNote=useMutation({mutationFn:({n,title,content}:any)=>n.day?saveDay(n.day,content):request(`/notes/${n.id}`,{method:'PATCH',body:JSON.stringify({title,content})}),onSuccess:()=>{setEditingNote(null);setDraft('');setNoteContent('');setNoteComposerOpen(false);setNotice(t('Заметка обновлена'));refreshEntries()},onError:(e:any)=>setNotice(friendlyError(e,t))});
  const remove=useMutation({mutationFn:(n:Entry)=>n.day?saveDay(n.day,''):request(`/notes/${n.id}`,{method:'DELETE'}),onSuccess:(_data,n)=>{if(editingNote?.id===n.id){setEditingNote(null);setDraft('');setNoteContent('');setNoteComposerOpen(false)}if(viewingNote?.id===n.id)setViewingNote(null);setNotice(t('Заметка удалена'));refreshEntries()},onError:(e:any)=>setNotice(t('Не удалось удалить заметку: {error}',{error:friendlyError(e,t)}))});
  useEffect(()=>{const timer=setTimeout(()=>setQuery(searchText.trim()),250);return()=>clearTimeout(timer)},[searchText]);
- useEffect(()=>{if(!viewingNote)return;const handleKey=(event:KeyboardEvent)=>{if(event.key==='Escape')setViewingNote(null)};window.addEventListener('keydown',handleKey);return()=>window.removeEventListener('keydown',handleKey)},[viewingNote]);
- function confirmDeleteNote(note:any){const removeNote=()=>remove.mutate(note);const message=t('Удалить эту заметку?');if(telegram?.showConfirm){telegram.showConfirm(message,(confirmed:boolean)=>{if(confirmed)removeNote()})}else if(window.confirm(message))removeNote()}
+ useEffect(()=>{if(!viewingNote||deleteEntry)return;const handleKey=(event:KeyboardEvent)=>{if(event.key==='Escape')setViewingNote(null)};window.addEventListener('keydown',handleKey);return()=>window.removeEventListener('keydown',handleKey)},[viewingNote,deleteEntry]);
  async function copyNote(note:any){try{await copyTextNative(`${note.title}\n\n${note.content||''}`);setNotice(t('Текст заметки скопирован'))}catch{setNotice(t('Не удалось скопировать текст на этом устройстве'))}}
  const list=[...(notes.data??[]),...(days.data??[]).map(dayNote)].sort((a,b)=>Date.parse(b.updated_at)-Date.parse(a.updated_at));
  const authExpired=Boolean((me.error as ApiError|null)?.isAuthExpired||(activeWorkout.error as ApiError|null)?.isAuthExpired);
@@ -227,6 +261,8 @@ export default function App(){
  {!authToken&&<section className="card warning">{t('Откройте приложение через Telegram-бота, чтобы войти и сохранять свои данные. В обычном браузере Telegram не передаёт данные безопасного входа.')}</section>}
  {authExpired&&<section className="card warning" role="alert">{t('Сессия Telegram истекла. Откройте приложение заново через бота.')}</section>}
  {notice&&<button className="notice" onClick={()=>setNotice('')}>{notice} <span>×</span></button>}
+ {nativeOwner&&<AppUpdates key={'updates-'+nativeOwner} screen={tab}
+   blocked={!!resolvedActiveWorkout||activeWorkout.isLoading||activeWorkout.isError||inWorkoutFullscreen}/>}
  {tab==='profile'&&authToken&&<>
    <section className="hub-panel identity"><span className="avatar">{telegramUser?.photo_url?<img src={telegramUser.photo_url} alt=""/>:profileName[0]}</span><div><b>{profileName}</b>{(me.data?.username||mobileAuth.session?.user?.username)&&<small>@{me.data?.username||mobileAuth.session?.user?.username}</small>}<small onClick={()=>{if(!isNativeAndroid())return;const next=diagTapCount+1;if(next>=5){setDiagTapCount(0);setShowDiagnostics(true)}else{setDiagTapCount(next)}}}>{isNativeAndroid()?'Personal Hub · Android':'Telegram'}</small></div></section>
    <Body day={day} profile/>
@@ -280,10 +316,12 @@ export default function App(){
  {authToken&&<Body day={day}/>}
  {nativeOwner&&<HealthSteps key={nativeOwner} owner={nativeOwner} day={day}/>}</>}
  {(tab==='tasks'||fromPlan)&&<div hidden={tab!=='tasks'}><Planner openDay={openDay} request={request} initData={authToken}/></div>}
- {tab==='notes'&&<><div className="section-head"><button className="secondary-button compact" onClick={()=>openDay(localDay())}><CalendarDays size={16}/>{t('Заметка дня')}</button><button className="primary-button compact" onClick={()=>{setPreview(false);setSelectedDay(null);setEditingNote(null);setDraft('');setNoteContent('');setNoteComposerOpen(true)}}><Plus size={16}/>{t('Заметка')}</button></div>{selectedDay&&(selectedEntry.isError?<button onClick={()=>void selectedEntry.refetch()}>{t('Не удалось загрузить заметку дня.')} {t('Повторить')}</button>:<p>{t('Загрузка…')}</p>)}{noteComposerOpen&&<form className="note-form" onSubmit={e=>{e.preventDefault();if(!authToken){setNotice(t('Откройте Mini App через Telegram, чтобы сохранять заметки.'));return}if(!draft.trim()){setNotice(t('Добавьте заголовок заметки.'));return}if(editingNote)updateNote.mutate({n:editingNote,title:draft.trim(),content:noteContent});else addNote.mutate()}}><input readOnly={!!editingNote?.day} maxLength={200} value={draft} onChange={e=>setDraft(e.target.value)} placeholder={editingNote?t('Заголовок заметки'):t('Новая заметка')} disabled={!authToken}/><button type="button" className="secondary-button compact" onClick={()=>setPreview(v=>!v)}>{preview?t('Редактировать'):t('Предпросмотр')}</button>{preview?<div className="daily-journal-preview"><ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeSanitize]}>{prepareNoteMarkdown(noteContent)}</ReactMarkdown></div>:<textarea maxLength={20000} value={noteContent} onChange={e=>setNoteContent(e.target.value)} placeholder={t('Текст заметки…')} rows={4} disabled={!authToken}/>}<div className="editor-meta"><small>{formatNumber(noteContent.length)} / {formatNumber(20000)}</small><div className="form-actions"><button type="button" className="secondary" onClick={()=>{setEditingNote(null);setDraft('');setNoteContent('');setNoteComposerOpen(false)}}><X size={16}/>{t('Отмена')}</button><button type="submit" disabled={!authToken||!!editingNote?.day&&!noteContent.trim()||!draft.trim()||addNote.isPending||updateNote.isPending}>{addNote.isPending||updateNote.isPending?<RefreshCw className="spin" size={16}/>:editingNote?<Check size={16}/>:<Plus size={16}/>} {addNote.isPending||updateNote.isPending?t('Сохраняем…'):editingNote?t('Сохранить'):t('Добавить')}</button></div></div></form>}<label className="search"><Search size={17}/><input maxLength={100} value={searchText} onChange={e=>setSearchText(e.target.value)} placeholder={t('Поиск по заметкам')}/>{searchText&&<button type="button" className="clear-search" onClick={()=>setSearchText('')} aria-label={t('Очистить поиск')}><X size={16}/></button>}</label>{notes.isFetching&&authToken&&<p className="inline-loading"><RefreshCw className="spin" size={15}/> {t('Обновляем…')}</p>}{days.isError&&<p className="error">{t('Не удалось загрузить заметку дня.')}</p>}{notes.isError&&<p className="error">{t('Не удалось загрузить заметки: {error}',{error:friendlyError(notes.error,t)})}</p>}<div className="notes-list">{list.map((n:Entry)=><article className={`note-card ${editingNote?.id===n.id?'editing':''}`} key={n.id}><button className="note-open" onClick={()=>setViewingNote(n)} aria-label={t('Открыть заметку: {title}',{title:n.title})}><span className="note-card-title">{n.title}</span><span className="note-preview">{n.content||t('Нет текста')}</span><span className="note-date">{formatDate(new Date(n.updated_at),{day:'numeric',month:'short'})}</span></button><div className="note-actions"><button className="icon" onClick={()=>{editEntry(n)}} aria-label={t('Редактировать')}><Pencil size={15}/></button><button className="icon danger-icon" onClick={()=>confirmDeleteNote(n)} aria-label={t('Удалить заметку')}><Trash2 size={15}/></button></div></article>)}</div>{notes.isSuccess&&days.isSuccess&&!list.length&&<p className="empty">{query?t('Ничего не найдено.'):t('Пока заметок нет.')}</p>}</>}
+ {tab==='notes'&&<><div className="section-head"><button className="secondary-button compact" onClick={()=>openDay(localDay())}><CalendarDays size={16}/>{t('Заметка дня')}</button><button className="primary-button compact" onClick={()=>{setPreview(false);setSelectedDay(null);setEditingNote(null);setDraft('');setNoteContent('');setNoteComposerOpen(true)}}><Plus size={16}/>{t('Заметка')}</button></div>{selectedDay&&(selectedEntry.isError?<button onClick={()=>void selectedEntry.refetch()}>{t('Не удалось загрузить заметку дня.')} {t('Повторить')}</button>:<p>{t('Загрузка…')}</p>)}{noteComposerOpen&&<form className="note-form" onSubmit={e=>{e.preventDefault();if(!authToken){setNotice(t('Откройте Mini App через Telegram, чтобы сохранять заметки.'));return}if(!draft.trim()){setNotice(t('Добавьте заголовок заметки.'));return}if(editingNote)updateNote.mutate({n:editingNote,title:draft.trim(),content:noteContent});else addNote.mutate()}}><input readOnly={!!editingNote?.day} maxLength={200} value={draft} onChange={e=>setDraft(e.target.value)} placeholder={editingNote?t('Заголовок заметки'):t('Новая заметка')} disabled={!authToken}/><button type="button" className="secondary-button compact" onClick={()=>setPreview(v=>!v)}>{preview?t('Редактировать'):t('Предпросмотр')}</button>{preview?<div className="daily-journal-preview"><ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeSanitize]}>{prepareNoteMarkdown(noteContent)}</ReactMarkdown></div>:<textarea maxLength={20000} value={noteContent} onChange={e=>setNoteContent(e.target.value)} placeholder={t('Текст заметки…')} rows={4} disabled={!authToken}/>}<div className="editor-meta"><small>{formatNumber(noteContent.length)} / {formatNumber(20000)}</small><div className="form-actions"><button type="button" className="secondary" onClick={()=>{setEditingNote(null);setDraft('');setNoteContent('');setNoteComposerOpen(false)}}><X size={16}/>{t('Отмена')}</button><button type="submit" disabled={!authToken||!!editingNote?.day&&!noteContent.trim()||!draft.trim()||addNote.isPending||updateNote.isPending}>{addNote.isPending||updateNote.isPending?<RefreshCw className="spin" size={16}/>:editingNote?<Check size={16}/>:<Plus size={16}/>} {addNote.isPending||updateNote.isPending?t('Сохраняем…'):editingNote?t('Сохранить'):t('Добавить')}</button></div></div></form>}<label className="search"><Search size={17}/><input maxLength={100} value={searchText} onChange={e=>setSearchText(e.target.value)} placeholder={t('Поиск по заметкам')}/>{searchText&&<button type="button" className="clear-search" onClick={()=>setSearchText('')} aria-label={t('Очистить поиск')}><X size={16}/></button>}</label>{notes.isFetching&&authToken&&<p className="inline-loading"><RefreshCw className="spin" size={15}/> {t('Обновляем…')}</p>}{days.isError&&<p className="error">{t('Не удалось загрузить заметку дня.')}</p>}{notes.isError&&<p className="error">{t('Не удалось загрузить заметки: {error}',{error:friendlyError(notes.error,t)})}</p>}<div className="notes-list">{list.map((n:Entry)=><article className={`note-card ${editingNote?.id===n.id?'editing':''}`} key={n.id}><button className="note-open" onClick={()=>setViewingNote(n)} aria-label={t('Открыть заметку: {title}',{title:n.title})}><span className="note-card-title">{n.title}</span><span className="note-preview">{n.content||t('Нет текста')}</span><span className="note-date">{formatDate(new Date(n.updated_at),{day:'numeric',month:'short'})}</span></button><div className="note-actions"><button className="icon" onClick={()=>{editEntry(n)}} aria-label={t('Редактировать')}><Pencil size={15}/></button><button className="icon danger-icon" onClick={()=>setDeleteEntry(n)} aria-label={t('Удалить заметку')}><Trash2 size={15}/></button></div></article>)}</div>{notes.isSuccess&&days.isSuccess&&!list.length&&<p className="empty">{query?t('Ничего не найдено.'):t('Пока заметок нет.')}</p>}</>}
  {tab==='workout'&&<WorkoutHome widgetLink={widgetLink} initData={authToken} activeSession={resolvedActiveWorkout} activeSessionLoading={activeWorkout.isLoading} activeSessionError={offlineActiveWorkout?null:activeWorkout.error} onFullscreenChange={setWorkoutFullscreen}/>}
  {tab==='nutrition'&&<Nutrition openGoals={openGoals} widgetLink={widgetLink} request={request} initData={authToken} setNotice={setNotice}/>}
- {viewingNote&&<div className="note-reader-backdrop" onClick={()=>setViewingNote(null)}><section className="note-reader" role="dialog" aria-modal="true" aria-labelledby="reader-title" onClick={e=>e.stopPropagation()}><div className="reader-toolbar"><button className="reader-back" onClick={()=>setViewingNote(null)}><ArrowLeft size={17}/>{t('К заметкам')}</button><button className="icon" onClick={()=>setViewingNote(null)} aria-label={t('Закрыть')}><X size={19}/></button></div><div className="reader-meta"><span><BookOpen size={15}/> {t('ЗАМЕТКА')}</span><span><CalendarDays size={14}/>{formatDate(new Date(viewingNote.updated_at),{day:'numeric',month:'long',year:'numeric'})}</span></div><h2 id="reader-title" className="reader-title">{viewingNote.title}</h2><div className="reader-content">{viewingNote.content?<ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeSanitize]} components={{a:({node,...props})=><a {...props} target="_blank" rel="noopener noreferrer"/>}}>{prepareNoteMarkdown(viewingNote.content)}</ReactMarkdown>:<span className="reader-empty">{t('В этой заметке пока нет текста.')}</span>}</div><div className="reader-actions"><button className="reader-copy" onClick={()=>copyNote(viewingNote)}><Copy size={16}/>{t('Копировать')}</button><button onClick={()=>{editEntry(viewingNote)}}><Pencil size={16}/>{t('Редактировать')}</button><button className="reader-delete" onClick={()=>confirmDeleteNote(viewingNote)}><Trash2 size={16}/>{t('Удалить')}</button></div></section></div>}
+ {viewingNote&&<div className="note-reader-backdrop" onClick={()=>setViewingNote(null)}><section className="note-reader" role="dialog" aria-modal="true" aria-labelledby="reader-title" onClick={e=>e.stopPropagation()}><div className="reader-toolbar"><button className="reader-back" onClick={()=>setViewingNote(null)}><ArrowLeft size={17}/>{t('К заметкам')}</button><button className="icon" onClick={()=>setViewingNote(null)} aria-label={t('Закрыть')}><X size={19}/></button></div><div className="reader-meta"><span><BookOpen size={15}/> {t('Заметка')}</span><span><CalendarDays size={14}/>{formatDate(new Date(viewingNote.updated_at),{day:'numeric',month:'long',year:'numeric'})}</span></div><h2 id="reader-title" className="reader-title">{viewingNote.title}</h2><div className="reader-content">{viewingNote.content?<ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeSanitize]} components={{a:({node,...props})=><a {...props} target="_blank" rel="noopener noreferrer"/>}}>{prepareNoteMarkdown(viewingNote.content)}</ReactMarkdown>:<span className="reader-empty">{t('В этой заметке пока нет текста.')}</span>}</div><div className="reader-actions"><button className="reader-copy" onClick={()=>copyNote(viewingNote)}><Copy size={16}/>{t('Копировать')}</button><button onClick={()=>{editEntry(viewingNote)}}><Pencil size={16}/>{t('Редактировать')}</button><button className="reader-delete" onClick={()=>setDeleteEntry(viewingNote)}><Trash2 size={16}/>{t('Удалить')}</button></div></section></div>}
+ {deleteEntry&&<DeleteNoteDialog entry={deleteEntry} close={()=>setDeleteEntry(null)}
+   confirm={()=>{remove.mutate(deleteEntry);setDeleteEntry(null)}}/>}
  {!inWorkoutFullscreen&&<nav>{([['home',Home],['workout',Dumbbell],['nutrition',Utensils],['progress',ChartNoAxesCombined],['profile',UserRound]] as const).map(([value,Icon])=>{
    const current=tab==='tasks'||tab==='notes'?'profile':tab;
    return <button className={current===value?'active':''} aria-current={current===value?'page':undefined} onClick={()=>go(value)} key={value}><Icon size={20}/><span>{t(TAB_TITLES[value])}</span></button>

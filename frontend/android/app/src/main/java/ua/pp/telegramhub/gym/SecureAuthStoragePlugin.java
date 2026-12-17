@@ -28,7 +28,7 @@ public class SecureAuthStoragePlugin extends Plugin {
     private static final int GCM_IV_LENGTH = 12;
     private static final int GCM_TAG_LENGTH_BITS = 128;
 
-    private SecretKey getOrCreateSecretKey() throws Exception {
+    private static SecretKey getOrCreateSecretKey() throws Exception {
         KeyStore keyStore = KeyStore.getInstance(ANDROID_KEYSTORE);
         keyStore.load(null);
         if (keyStore.containsAlias(KEY_ALIAS)) {
@@ -83,39 +83,36 @@ public class SecureAuthStoragePlugin extends Plugin {
         }
     }
 
+    // Native downloads read the session directly, keeping credentials out of plugin arguments.
+    static String readSession(Context context) throws Exception {
+        String encoded = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(PREF_KEY, null);
+        if (encoded == null || encoded.isEmpty()) return null;
+        byte[] combined = Base64.decode(encoded, Base64.NO_WRAP);
+        ByteBuffer buffer = ByteBuffer.wrap(combined);
+        int ivLength = buffer.get() & 0xFF;
+        if (ivLength != GCM_IV_LENGTH || buffer.remaining() <= 16) {
+            throw new IllegalArgumentException("Invalid session");
+        }
+        byte[] iv = new byte[ivLength];
+        buffer.get(iv);
+        byte[] cipherBytes = new byte[buffer.remaining()];
+        buffer.get(cipherBytes);
+
+        SecretKey key = getOrCreateSecretKey();
+        Cipher cipher = Cipher.getInstance(TRANSFORMATION);
+        cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(GCM_TAG_LENGTH_BITS, iv));
+        byte[] plain = cipher.doFinal(cipherBytes);
+        return new String(plain, StandardCharsets.UTF_8);
+    }
+
     @PluginMethod
     public void getSession(PluginCall call) {
         JSObject result = new JSObject();
-        String encoded = getPrefs().getString(PREF_KEY, null);
-        if (encoded == null || encoded.isEmpty()) {
-            WidgetData.bind(getContext(), null);
-            result.put("payload", JSObject.NULL);
-            call.resolve(result);
-            return;
-        }
         try {
-            byte[] combined = Base64.decode(encoded, Base64.NO_WRAP);
-            ByteBuffer buffer = ByteBuffer.wrap(combined);
-            int ivLength = buffer.get() & 0xFF;
-            if (ivLength != GCM_IV_LENGTH || buffer.remaining() <= 16) {
-                WidgetData.bind(getContext(), null);
-                getPrefs().edit().remove(PREF_KEY).apply();
-                result.put("payload", JSObject.NULL);
-                call.resolve(result);
-                return;
-            }
-            byte[] iv = new byte[ivLength];
-            buffer.get(iv);
-            byte[] cipherBytes = new byte[buffer.remaining()];
-            buffer.get(cipherBytes);
-
-            SecretKey key = getOrCreateSecretKey();
-            Cipher cipher = Cipher.getInstance(TRANSFORMATION);
-            cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(GCM_TAG_LENGTH_BITS, iv));
-            byte[] plain = cipher.doFinal(cipherBytes);
-            String payload = new String(plain, StandardCharsets.UTF_8);
+            String payload = readSession(getContext());
             WidgetData.bind(getContext(), payload);
-            result.put("payload", payload);
+            result.put("payload", payload == null ? JSObject.NULL : payload);
             call.resolve(result);
         } catch (Exception e) {
             getPrefs().edit().remove(PREF_KEY).apply();

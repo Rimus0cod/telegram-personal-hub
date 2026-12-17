@@ -37,6 +37,26 @@ The API verifies Telegram's Web App HMAC construction and rejects invalid, tampe
 
 Today shows calorie and macro totals, workout status and the most recent weight. Workouts and Nutrition have dedicated tabs. Progress shows four weeks of completed sessions, weight measurements and all-time working-set records by exercise name. Profile contains language, theme, nutrition goals, planning, journal and Android widgets.
 
+### Android updates for the private APK
+
+From 1.3.1, signed-in Android clients check the current build on launch, then every six hours while visible or when returning after that interval. Updates wait during workouts. The APK downloads automatically on unmetered Wi-Fi, or manually with Download. Today can dismiss the offer. Profile can check again. Installation always starts with a tap. If Android opens its per-app installation settings, allow Personal Hub and tap Install again. No background service runs while closed.
+
+To publish a subsequent build, increase both versionCode and versionName (x.y.z) in frontend/android/app/build.gradle. Use JDK 21 and the original private installation certificate. The personal variant disables debugging but keeps the original local Android debug signing key for upgrade compatibility. Keep the key private and backed up outside the repository. Do not use this key for store distribution.
+
+```powershell
+# From frontend/
+npm run build:android
+npx cap sync android
+Set-Location android
+.\gradlew.bat :app:testPersonalUnitTest :app:assemblePersonal
+Set-Location ../..
+.\scripts\prepare-android-release.ps1
+```
+
+The script verifies the package and certificate and stages a digest-named APK and latest.json in android-releases/. Use the default Compose files including docker-compose.override.yml to mount this directory read-only into the backend. The native HTTPS origin in ApkUpdate.java must match the trusted Android API origin. On the server back up the previous manifest, compare the version code, upload the APK first, verify its SHA-256 and size, then rename a staged manifest to latest.json atomically on the same filesystem. No service restart is required for subsequent APK-only releases. Restore the previous manifest to withdraw a release. Devices already updated require a higher version code for fixes.
+
+Both /api/v1/android/latest and /api/v1/android/apk/{sha256} require authentication. Check anonymous access returns 401 and confirm the new build from a signed-in device. The installer checks the package, certificate, size, digest and version locally. The Mini App continues to use the web deployment.
+
 ### Android activity and shortcuts
 
 On Android 14 and later with Health Connect available, Profile offers an optional step counter. After explicit consent, the app reads the aggregate for the current local day while open. It does not upload or persist step totals. Disconnect stops reading. Revoke the system permission separately using Permissions. Signing out or switching accounts clears the in-app opt-in.

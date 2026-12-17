@@ -45,6 +45,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(NativeUtilsPlugin.class);
         registerPlugin(HomeWidgetsPlugin.class);
         registerPlugin(HealthStepsPlugin.class);
+        registerPlugin(AppUpdatesPlugin.class);
         super.onCreate(savedInstanceState);
 
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);

@@ -255,3 +255,32 @@ def test_alembic_0019_migration_creates_mobile_auth_tables(tmp_path):
     inspector = inspect(engine)
     assert inspector.has_table("mobile_auth_challenges")
     assert inspector.has_table("user_sessions")
+
+
+def test_private_android_release(auth_client, monkeypatch, tmp_path):
+    from app.api import android_updates
+
+    client, _ = auth_client
+    monkeypatch.setattr(android_updates, "RELEASES", tmp_path)
+    apk = b"test apk bytes"
+    digest = hashlib.sha256(apk).hexdigest()
+    manifest = {"code": 7, "version": "1.3.1", "sha256": digest, "size": len(apk)}
+    latest = "/api/v1/android/latest"
+    url = "/api/v1/android/apk/" + digest
+    assert client.get(latest).status_code == client.get(url).status_code == 401
+    tokens, _ = _complete_mobile_login(client, monkeypatch, {"id": 392, "first_name": "Test"})
+    headers = {"Authorization": f"Bearer {tokens['access_token']}"}
+    assert client.get(latest, headers=headers).status_code == 503
+    target = tmp_path / "latest.json"
+    target.write_text(json.dumps(manifest))
+    assert client.get(latest, headers=headers).status_code == 503
+    (tmp_path / f"{digest}.apk").write_bytes(apk)
+    assert client.get(latest, headers=headers).json() == manifest
+    response = client.get(url, headers=headers)
+    assert response.content == apk
+    assert response.headers["cache-control"] == "private, no-store"
+    assert client.get(url + "x", headers=headers).status_code == 404
+    target.write_text(json.dumps(dict(manifest, sha256="../file")))
+    assert client.get(latest, headers=headers).status_code == 503
+    assert client.post("/api/v1/auth/mobile/logout", headers=headers).status_code == 204
+    assert client.get(url, headers=headers).status_code == 401
