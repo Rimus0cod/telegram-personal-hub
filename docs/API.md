@@ -97,7 +97,7 @@ Regenerate with `python -m tools.api_index` from backend. The CI test compares t
 
 | Method | Route | Request / response |
 |---|---|---|
-| GET | `/auth/me` | Returns the current user: `id`, `telegram_id`, `username`, `first_name`, `last_name`, `last_city`, and calorie/protein/carbs/fat targets. |
+| GET | `/auth/me` | Returns the current user: `id`, `telegram_id`, `username`, `first_name`, `last_name`, and calorie/protein/carbs/fat targets. |
 | PATCH | `/auth/preferences` | Body: `calorie_target` (500–10000), `protein_target` (0–1000, default 120), `carbs_target` (0–1500, default 250), `fat_target` (0–500, default 70). Returns the updated targets. |
 
 ## Notes
