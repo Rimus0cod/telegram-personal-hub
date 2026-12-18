@@ -20,7 +20,7 @@ Personal Hub has two clients sharing one React application and one FastAPI backe
 | Calendar and sanitized Markdown | Planner.tsx and NoteMarkdown.tsx |
 | Device integrations | native/ and ../android/app/src/main/java/ |
 
-The shell loads training code eagerly so a network interruption after startup cannot prevent importing the gym screen. Nutrition, Planner and Markdown load on demand. Their CSS stays in the initial cascade. A missing chunk after a web deployment shows a reload action inside the affected view. Android packages all chunks locally.
+The shell loads training code eagerly so a network interruption after startup cannot prevent importing the gym screen. Nutrition, Planner and Markdown load on demand. The shell imports their main styles up front. A missing chunk after a web deployment shows a reload action inside the affected view. Android packages all chunks locally.
 
 React Query manages server state. Gym drafts are separate from the request cache. Timer reconciliation must wait until drafts are hydrated. A pending draft can override an older server response. Sync must respect account changes, rate limiting and retries. A draft on one device does not imply delivery to the server.
 

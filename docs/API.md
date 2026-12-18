@@ -160,7 +160,7 @@ Session creation is idempotent when `client_id` is supplied. Reusing the same ke
 - `401`: missing, invalid, tampered, or expired Telegram `initData` or mobile session.
 - `404`: missing or unowned resource.
 - `409`: conflicting Focus `client_id` or duplicate community barcode.
-- `422`: invalid request body, enum, timestamp, coordinate, or barcode.
+- `422`: invalid request body, enum, timestamp or barcode.
 - `429`: rate limit exceeded; inspect `Retry-After` and `RateLimit-*` headers.
-- `502`: Open-Meteo or Open Food Facts provider failure.
+- `502`: Open Food Facts provider failure.
 - `503`: database unavailable, missing bot configuration, or fail-closed external endpoint without Redis.

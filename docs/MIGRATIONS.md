@@ -19,7 +19,7 @@ All published revisions through `0021` are **published and immutable**:
 - never change a published migration to match a newer model;
 - any schema change is a new, forward-only revision with explicit DDL.
 
-The test suite stores the SHA-256 of the four published files (with line endings
+The test suite stores the SHA-256 of all published files (with line endings
 normalized) and fails if a published migration changes. If an existing
 migration genuinely must change, that requires explicit approval, a new
 revision where possible, and a documented recovery plan for databases that

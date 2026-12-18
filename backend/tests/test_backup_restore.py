@@ -64,7 +64,7 @@ def pg_tools():
 
 @pytest.fixture(scope="module")
 def admin_engine(pg_tools):
-    engine = create_engine(str(pg_tools["admin_url"]))
+    engine = create_engine(pg_tools["admin_url"])
     try:
         yield engine
     finally:
@@ -128,9 +128,10 @@ def _run_script(pg_tools, script: str, args, env):
     )
 
 
-def _migrate(pg_tools, database_url, revision="head"):
+def _migrate(database_url, revision="head"):
     env = os.environ.copy()
-    env["DATABASE_URL"] = database_url
+    # URL.__str__ masks the password. Only serialize for the child process.
+    env["DATABASE_URL"] = database_url.render_as_string(hide_password=False)
     result = subprocess.run(
         [sys.executable, "-m", "alembic", "-c", "alembic.ini", "upgrade", revision],
         cwd=str(BACKEND_DIR),
@@ -142,13 +143,26 @@ def _migrate(pg_tools, database_url, revision="head"):
     assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
 
 
+def test_migration_passes_unmasked_url_only_to_child(monkeypatch):
+    from subprocess import CompletedProcess
+
+    url = make_url("postgresql+psycopg://tester:test%40value@localhost/example")
+
+    def capture(args, **kwargs):
+        assert make_url(kwargs["env"]["DATABASE_URL"]) == url
+        return CompletedProcess(args, 0)
+
+    monkeypatch.setattr(subprocess, "run", capture)
+    _migrate(url)
+
+
 @pytest.fixture(scope="module")
 def source_database(pg_tools, admin_engine, tmp_path_factory):
     name = _database_name("hub_54c_src")
     _admin_execute(admin_engine, f'CREATE DATABASE "{name}"')
-    source_url = str(pg_tools["admin_url"].set(database=name))
+    source_url = pg_tools["admin_url"].set(database=name)
     try:
-        _migrate(pg_tools, source_url)
+        _migrate(source_url)
         engine = create_engine(source_url)
         Session = sessionmaker(bind=engine)
         session = Session()
@@ -189,7 +203,7 @@ def backup_file(pg_tools, source_database):
 
 
 def _assert_restored(pg_tools, target_name: str):
-    target_url = str(pg_tools["admin_url"].set(database=target_name))
+    target_url = pg_tools["admin_url"].set(database=target_name)
     engine = create_engine(target_url)
     try:
         with engine.connect() as connection:
@@ -418,8 +432,8 @@ def _execute_sql(url, statement):
 def _create_source(pg_tools, admin_engine, prefix, revision):
     name = _database_name(prefix)
     _admin_execute(admin_engine, f'CREATE DATABASE "{name}"')
-    url = str(pg_tools["admin_url"].set(database=name))
-    _migrate(pg_tools, url, revision)
+    url = pg_tools["admin_url"].set(database=name)
+    _migrate(url, revision)
     return name, url
 
 
@@ -497,7 +511,7 @@ def test_restore_accepts_each_supported_revision(
         backup = _dump_database(pg_tools, source, tmp_path, revision)
         result = _restore_with(pg_tools, backup, target, revision)
         assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
-        target_url = str(pg_tools["admin_url"].set(database=target))
+        target_url = pg_tools["admin_url"].set(database=target)
         assert _restored_head(target_url) == revision
         assert _index_count(target_url, expected_indexes) == len(expected_indexes)
     finally:

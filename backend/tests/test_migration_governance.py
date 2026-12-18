@@ -42,6 +42,9 @@ FROZEN_REVISIONS = {
     "0016_workout_integrity.py": "ce6e0ae39d582132782307b51776ce27bd0cd81df4b6c4e86dea9b479d1b5461",  # ebbcfea: PG16 multi-word type cast hotfix
     "0017_workout_sessions.py": "4ba19486bd442aa5b6a239f31d92ff17552b2c1ef2ae0a2446e61fc2a028c44c",
     "0018_session_integrity.py": "8493e5bd45109fc08484da59eff0b4b509acc277a14e24723cf4dbdb225ce8e4",
+    "0019_mobile_auth_sessions.py": "ec1f96c883ba682db978478ad6e83e5210baa20d3f1da830d6dd8e1af8671fe0",
+    "0020_body_weights.py": "ccbb1f3c12a33f8727ef8a70d0789136808934f8f20ee7180c4d62c6a0075ad4",
+    "0021_food_favorites.py": "2eaf59f56db6b0334a9f7191faa0ac8b933684d9aeb26b0b874a5b06d21daf68",
 }
 
 LATEST_REVISION = "0021_food_favorites"
