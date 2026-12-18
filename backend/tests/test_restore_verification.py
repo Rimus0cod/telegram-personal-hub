@@ -152,6 +152,14 @@ SESSION_INDEXES = (
 )
 
 
+AUTH_TABLES = SESSION_TABLES + " mobile_auth_challenges user_sessions"
+AUTH_INDEXES = SESSION_INDEXES + " mobile_auth_challenges:ix_mobile_auth_challenges_challenge_id mobile_auth_challenges:ix_mobile_auth_challenges_nonce_hash mobile_auth_challenges:ix_mobile_auth_challenges_user_id user_sessions:ix_user_sessions_user_id user_sessions:ix_user_sessions_access_token_hash user_sessions:ix_user_sessions_refresh_token_hash user_sessions:ix_user_sessions_previous_refresh_token_hash"
+BODY_TABLES = AUTH_TABLES + " body_weights"
+BODY_INDEXES = AUTH_INDEXES + " body_weights:uq_body_weights_user_day"
+CURRENT_TABLES = BODY_TABLES + " food_favorites"
+CURRENT_INDEXES = BODY_INDEXES + " food_favorites:uq_favorite_user_key"
+
+
 def _bash_path(path: Path) -> str:
     if os.name != "nt":
         return str(path)
@@ -415,6 +423,9 @@ def test_0009_accepts_recipe_schema(fake_restore):
         (R0016, SNAPSHOT_TABLES, INTEGRITY_INDEXES),
         (R0017, SESSION_TABLES, SESSION_0017_INDEXES),
         (R0018, SESSION_TABLES, SESSION_INDEXES),
+        ("0019_mobile_auth_sessions", AUTH_TABLES, AUTH_INDEXES),
+        ("0020_body_weights", BODY_TABLES, BODY_INDEXES),
+        ("0021_food_favorites", CURRENT_TABLES, CURRENT_INDEXES),
     ],
 )
 def test_current_revisions_accept_their_schema(
@@ -686,3 +697,9 @@ def test_script_has_no_destructive_schema_operations():
         "alembic downgrade",
     ):
         assert forbidden not in code
+
+def test_head_requires_favorites_index(fake_restore):
+    result = _run(fake_restore, FAKE_HEAD="0021_food_favorites",
+                  FAKE_TABLES=CURRENT_TABLES, FAKE_INDEXES=BODY_INDEXES)
+    assert result.returncode != 0
+    assert "uq_favorite_user_key" in result.stderr

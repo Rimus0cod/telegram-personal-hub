@@ -1,16 +1,97 @@
-# API reference
+# HTTP API
 
-The API is mounted under `/api/v1`. Every route in that prefix requires:
+The route table below uses full paths. Detailed examples further down omit /api/v1. The FastAPI container provides /docs and /openapi.json directly.
 
-```http
-Authorization: tma <Telegram WebApp initData>
-```
+Private routes accept `Authorization: tma <initData>` or `Authorization: Bearer <access_token>`. The server verifies Telegram signature and age or resolves a mobile session. Both map to the same account. Private routers use per-user rate limiting. Handle 429 with Retry-After.
 
-The backend validates the Telegram signature and `auth_date` before resolving the user. Private resources are scoped to that user. `/health` is outside the prefix and is unauthenticated.
+Mobile bootstrap endpoints under /api/v1/auth/mobile use their own challenge, bot signature, proof or refresh-token checks. Start a challenge, open Telegram for approval, poll status and exchange with the original verifier. Approve is a bot operation. Logout requires authentication. Never log credentials, challenge material or raw headers.
 
-All `/api/v1` routers also use the Redis rate-limit dependency. A rejected request returns `429` with `Retry-After`, `RateLimit-Limit`, `RateLimit-Remaining`, and `RateLimit-Reset` headers.
+Android latest returns code, version, size and sha256. The APK route accepts only the current digest. A 404 during download can indicate a newer release. Refresh metadata before retrying. A missing or invalid release returns 503.
 
-OpenAPI UI is available at `/docs` on the FastAPI container; it is not exposed through the public frontend proxy.
+## Route index
+
+Regenerate with `python -m tools.api_index` from backend. The CI test compares the table with FastAPI.
+
+<!-- routes -->
+| Path | Methods |
+| --- | --- |
+| `/api/v1/android/apk/{digest}` | GET |
+| `/api/v1/android/latest` | GET |
+| `/api/v1/auth/me` | GET |
+| `/api/v1/auth/mobile/approve` | POST |
+| `/api/v1/auth/mobile/exchange` | POST |
+| `/api/v1/auth/mobile/logout` | POST |
+| `/api/v1/auth/mobile/refresh` | POST |
+| `/api/v1/auth/mobile/start` | POST |
+| `/api/v1/auth/mobile/status/{challenge_id}` | GET |
+| `/api/v1/auth/preferences` | PATCH |
+| `/api/v1/focus/sessions` | GET, POST |
+| `/api/v1/focus/stats` | GET |
+| `/api/v1/notes` | GET, POST |
+| `/api/v1/notes/{note_id}` | DELETE, GET, PATCH |
+| `/api/v1/nutrition` | GET, POST |
+| `/api/v1/nutrition/catalog` | POST |
+| `/api/v1/nutrition/catalog-items` | GET |
+| `/api/v1/nutrition/catalog-search` | GET |
+| `/api/v1/nutrition/catalog/search` | GET |
+| `/api/v1/nutrition/catalog/{barcode}` | GET |
+| `/api/v1/nutrition/copy-day` | POST |
+| `/api/v1/nutrition/favorites` | GET, PUT |
+| `/api/v1/nutrition/favorites/{favorite_id}` | DELETE |
+| `/api/v1/nutrition/food-sources` | GET |
+| `/api/v1/nutrition/personal-foods` | GET, POST |
+| `/api/v1/nutrition/personal-foods/{personal_food_id}` | DELETE, PATCH |
+| `/api/v1/nutrition/recipes` | GET, POST |
+| `/api/v1/nutrition/recipes/{recipe_id}` | DELETE |
+| `/api/v1/nutrition/{meal_id}` | DELETE, PATCH |
+| `/api/v1/planner/days` | GET |
+| `/api/v1/planner/days/{day}` | GET, PUT |
+| `/api/v1/progress/training` | GET |
+| `/api/v1/progress/weight` | GET |
+| `/api/v1/progress/weight/{day}` | PUT |
+| `/api/v1/tasks` | GET, POST |
+| `/api/v1/tasks/{task_id}` | DELETE, GET, PATCH |
+| `/api/v1/workouts/exercises` | GET, POST |
+| `/api/v1/workouts/exercises/{exercise_id}` | DELETE, GET, PATCH |
+| `/api/v1/workouts/exercises/{exercise_id}/previous` | GET |
+| `/api/v1/workouts/muscle-groups` | GET |
+| `/api/v1/workouts/programs` | GET, POST |
+| `/api/v1/workouts/programs/{program_id}` | DELETE, GET, PATCH |
+| `/api/v1/workouts/programs/{program_id}/activate` | POST |
+| `/api/v1/workouts/programs/{program_id}/archive` | POST |
+| `/api/v1/workouts/programs/{program_id}/schedule` | GET |
+| `/api/v1/workouts/programs/{program_id}/weeks` | POST |
+| `/api/v1/workouts/programs/{program_id}/weeks/{week_id}` | DELETE, PATCH |
+| `/api/v1/workouts/programs/{program_id}/weeks/{week_id}/copy` | POST |
+| `/api/v1/workouts/programs/{program_id}/weeks/{week_id}/schedule` | PUT |
+| `/api/v1/workouts/programs/{program_id}/weeks/{week_id}/schedule/{entry_id}` | GET, PATCH |
+| `/api/v1/workouts/programs/{program_id}/weeks/{week_id}/schedule/{entry_id}/exercises` | POST |
+| `/api/v1/workouts/programs/{program_id}/weeks/{week_id}/schedule/{entry_id}/exercises/{exercise_id}` | DELETE, PATCH |
+| `/api/v1/workouts/programs/{program_id}/weeks/{week_id}/schedule/{entry_id}/exercises/{exercise_id}/sets` | POST |
+| `/api/v1/workouts/programs/{program_id}/weeks/{week_id}/schedule/{entry_id}/exercises/{exercise_id}/sets/{set_id}` | DELETE, PATCH |
+| `/api/v1/workouts/sessions` | GET, POST |
+| `/api/v1/workouts/sessions/active` | GET |
+| `/api/v1/workouts/sessions/from-schedule/{program_id}/weeks/{week_id}/schedule/{entry_id}` | POST |
+| `/api/v1/workouts/sessions/from-template/{template_id}` | POST |
+| `/api/v1/workouts/sessions/summary` | GET |
+| `/api/v1/workouts/sessions/{session_id}` | GET, PATCH |
+| `/api/v1/workouts/sessions/{session_id}/abandon` | POST |
+| `/api/v1/workouts/sessions/{session_id}/exercises` | POST |
+| `/api/v1/workouts/sessions/{session_id}/exercises/{exercise_id}` | DELETE, PATCH |
+| `/api/v1/workouts/sessions/{session_id}/exercises/{exercise_id}/sets` | POST |
+| `/api/v1/workouts/sessions/{session_id}/finish` | POST |
+| `/api/v1/workouts/sessions/{session_id}/previous-results` | GET |
+| `/api/v1/workouts/sessions/{session_id}/sets/{set_id}` | DELETE, PATCH |
+| `/api/v1/workouts/sessions/{session_id}/sets/{set_id}/complete` | POST |
+| `/api/v1/workouts/sessions/{session_id}/sets/{set_id}/uncomplete` | POST |
+| `/api/v1/workouts/templates` | GET, POST |
+| `/api/v1/workouts/templates/{template_id}` | DELETE, GET, PATCH |
+| `/api/v1/workouts/templates/{template_id}/exercises` | POST |
+| `/api/v1/workouts/templates/{template_id}/exercises/{exercise_id}` | DELETE, PATCH |
+| `/api/v1/workouts/templates/{template_id}/exercises/{exercise_id}/sets` | POST |
+| `/api/v1/workouts/templates/{template_id}/exercises/{exercise_id}/sets/{set_id}` | DELETE, PATCH |
+| `/health` | GET |
+<!-- /routes -->
 
 ## Auth
 
@@ -18,19 +99,6 @@ OpenAPI UI is available at `/docs` on the FastAPI container; it is not exposed t
 |---|---|---|
 | GET | `/auth/me` | Returns the current user: `id`, `telegram_id`, `username`, `first_name`, `last_name`, `last_city`, and calorie/protein/carbs/fat targets. |
 | PATCH | `/auth/preferences` | Body: `calorie_target` (500–10000), `protein_target` (0–1000, default 120), `carbs_target` (0–1500, default 250), `fat_target` (0–500, default 70). Returns the updated targets. |
-
-## Weather
-
-| Method | Route | Request / response |
-|---|---|---|
-| GET | `/weather/search?city=...` | Geocoding results from Open-Meteo. `city` length 2–100. |
-| GET | `/weather?city=...` | Current weather and five-day forecast; saves the selected city on the user and returns `location_source: "manual"`. |
-| GET | `/weather?latitude=...&longitude=...` | Forecast for coordinates. Latitude and longitude must be supplied together and be in valid ranges. The response includes a reverse-geocoded `city` when available and `location_source: "geolocation"`; a failed lookup falls back to “Моё местоположение”. |
-| GET | `/weather` | Uses the user's saved `last_city` when no city or coordinates are supplied and returns `location_source: "saved"`. |
-
-Responses include `city` and `location_source` (`manual`, `saved`, or `geolocation`); coordinate requests do not overwrite the saved city.
-
-Errors: `400` when no location is available, `404` when a city is not found, `422` for invalid coordinates/city, `502` when Open-Meteo is unavailable.
 
 ## Notes
 
@@ -52,7 +120,7 @@ Errors: `400` when no location is available, `404` when a city is not found, `42
 | PATCH | `/tasks/{task_id}` | Optional fields; `due_date: null` clears the due date. Explicit null for title/description/completed/priority is `422`. Invalid priority is `422`. |
 | DELETE | `/tasks/{task_id}` | Deletes an owned task; `204` or `404`. |
 
-## Focus
+## Focus (legacy API)
 
 | Method | Route | Request / response |
 |---|---|---|
@@ -89,7 +157,7 @@ Session creation is idempotent when `client_id` is supplied. Reusing the same ke
 
 ## Common errors
 
-- `401`: missing, invalid, tampered, or expired Telegram `initData`.
+- `401`: missing, invalid, tampered, or expired Telegram `initData` or mobile session.
 - `404`: missing or unowned resource.
 - `409`: conflicting Focus `client_id` or duplicate community barcode.
 - `422`: invalid request body, enum, timestamp, coordinate, or barcode.

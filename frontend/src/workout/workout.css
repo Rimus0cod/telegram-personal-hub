@@ -1,5 +1,7 @@
 .workout-shell {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
   gap: 12px;
 }
 
@@ -50,6 +52,8 @@
 .workout-card,
 .workout-active-card {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 12px;
   padding: 16px;
   border: 1px solid var(--border);
@@ -517,6 +521,18 @@ main.workout-main-fullscreen:has(.gym-exercise-strip) {
   cursor: not-allowed;
 }
 
+.workout-danger-button.compact {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 40px;
+  padding: 8px 11px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  font-weight: 600;
+}
+
 .workout-confirm-backdrop {
   position: fixed;
   inset: 0;
@@ -597,6 +613,7 @@ main.workout-main-fullscreen:has(.gym-exercise-strip) {
 /* Gym Mode 1.0.3b.4.3.1 — Shell & Navigation */
 .gym-header {
   position: sticky;
+  grid-template-columns: minmax(0, 1fr);
   top: var(--safe-top);
   margin-bottom: 0;
   box-shadow: 0 calc(-1 * var(--safe-top)) var(--bg);
@@ -1204,6 +1221,10 @@ main.workout-main-fullscreen:has(.gym-exercise-strip) {
 .workout-builder-form {
   display: grid;
   gap: 10px;
+}
+
+.workout-builder-form > .workout-card-head {
+  justify-content: space-between;
 }
 
 .workout-builder-row:has(> select) {

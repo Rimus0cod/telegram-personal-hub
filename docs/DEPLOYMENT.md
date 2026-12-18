@@ -130,7 +130,7 @@ docker compose run --rm migrate   # idempotent repeat
 docker compose run --rm backend alembic -c /app/alembic.ini current
 ```
 
-Expected head: `0004_focus_session_client_id`. A non-zero migration exit must
+Expected head: `0021_food_favorites`. A non-zero migration exit must
 stop the deployment; do not start backend manually or edit a published
 migration. The backend Compose dependency also refuses to start after a failed
 migration. `docker compose up -d` in the next step also runs the one-shot
@@ -164,7 +164,7 @@ Check:
 - `/health` is 200 and reports `{"status":"ok"}`;
 - frontend loads through the HTTPS reverse proxy;
 - `/api/v1` without authorization is 401, not 500;
-- migrations ran once, head is `0004_focus_session_client_id`;
+- migrations ran once, head is `0021_food_favorites`;
 - bot receives `/start` and opens the Mini App;
 - PostgreSQL and Redis are healthy, no ports are published;
 - logs contain no tokens, passwords or raw initData;
@@ -197,3 +197,7 @@ forward-only. See `docs/MIGRATIONS.md` for the migration policy.
   rate limits.
 - Do not use global `docker system prune`, `volume prune`, or remove volumes
   belonging to another project.
+
+## Android distribution
+
+Follow [the Android release procedure](ANDROID.md). The optional backend mount is `./android-releases:/srv/android-releases:ro`. Keep it in the deployment override. Web updates do not change installed APK assets.

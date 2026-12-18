@@ -20,7 +20,7 @@ Supported Alembic revisions: 0002_add_last_city, 0003_nutrition_schema,
 0010_personal_foods, 0011_personal_food_nulls, 0012_meal_nullable_macros,
 0013_daily_planner, 0014_workout_foundation,
 0015_workout_weekly_snapshots, 0016_workout_integrity,
-0017_workout_sessions, 0018_session_integrity.
+0017_workout_sessions, 0018_session_integrity, 0019_mobile_auth_sessions, 0020_body_weights, 0021_food_favorites.
 The verification is schema-aware and never runs migrations.
 Set ALLOW_PRODUCTION_RESTORE=YES only after an explicit change approval.
 EOF
@@ -136,6 +136,7 @@ INTEGRITY_INDEXES="$SNAPSHOT_INDEXES schedule_entry_exercises:ix_schedule_entry_
 SESSION_0017_INDEXES="$INTEGRITY_INDEXES workout_sessions:ix_workout_sessions_user_id workout_sessions:ix_workout_sessions_program_id workout_sessions:ix_workout_sessions_program_week_id workout_sessions:ix_workout_sessions_template_id workout_sessions:ix_workout_sessions_user_status workout_sessions:ix_workout_sessions_user_started workout_sessions:uq_workout_sessions_user_client workout_session_exercises:ix_workout_session_exercises_session_id workout_session_exercises:ix_workout_session_exercises_source_exercise_id workout_session_exercises:ix_workout_session_exercises_session_order workout_session_sets:ix_workout_session_sets_session_exercise_id workout_session_sets:uq_workout_session_sets_number"
 SESSION_INDEXES="$SESSION_0017_INDEXES workout_sessions:uq_workout_sessions_active_user workout_session_exercises:uq_workout_session_exercises_operation workout_session_sets:uq_workout_session_sets_operation"
 
+verify_session_integrity=no
 case "$head" in
     0002_add_last_city)
         required_tables="$CORE_TABLES alembic_version"
@@ -193,12 +194,25 @@ case "$head" in
         required_tables="$CORE_TABLES $NUTRITION_TABLES catalog_foods $GLOBAL_TABLES recipe_details food_search_terms personal_foods $PLANNER_TABLES $WORKOUT_TABLES $SNAPSHOT_TABLES $SESSION_TABLES alembic_version"
         required_indexes="$SESSION_0017_INDEXES"
         ;;
-    0018_session_integrity)
+    0018_session_integrity|0019_mobile_auth_sessions|0020_body_weights|0021_food_favorites)
         required_tables="$CORE_TABLES $NUTRITION_TABLES catalog_foods $GLOBAL_TABLES recipe_details food_search_terms personal_foods $PLANNER_TABLES $WORKOUT_TABLES $SNAPSHOT_TABLES $SESSION_TABLES alembic_version"
         required_indexes="$SESSION_INDEXES"
+        if [ "$head" != "0018_session_integrity" ]; then
+            required_tables="$required_tables mobile_auth_challenges user_sessions"
+            required_indexes="$required_indexes mobile_auth_challenges:ix_mobile_auth_challenges_challenge_id mobile_auth_challenges:ix_mobile_auth_challenges_nonce_hash mobile_auth_challenges:ix_mobile_auth_challenges_user_id user_sessions:ix_user_sessions_user_id user_sessions:ix_user_sessions_access_token_hash user_sessions:ix_user_sessions_refresh_token_hash user_sessions:ix_user_sessions_previous_refresh_token_hash"
+        fi
+        if [ "$head" = "0020_body_weights" ] || [ "$head" = "0021_food_favorites" ]; then
+            required_tables="$required_tables body_weights"
+            required_indexes="$required_indexes body_weights:uq_body_weights_user_day"
+        fi
+        if [ "$head" = "0021_food_favorites" ]; then
+            required_tables="$required_tables food_favorites"
+            required_indexes="$required_indexes food_favorites:uq_favorite_user_key"
+        fi
+        verify_session_integrity=yes
         ;;
     *)
-        echo "Restore verification failed: unsupported Alembic revision '$head' (supported: 0002_add_last_city, 0003_nutrition_schema, 0004_focus_session_client_id, 0005_catalog_foods, 0006_global_catalog, 0007_catalog_cleanup, 0008_multilingual_search, 0009_recipe_composition, 0010_personal_foods, 0011_personal_food_nulls, 0012_meal_nullable_macros, 0013_daily_planner, 0014_workout_foundation, 0015_workout_weekly_snapshots, 0016_workout_integrity, 0017_workout_sessions, 0018_session_integrity)" >&2
+        echo "Restore verification failed: unsupported Alembic revision '$head' (supported: 0002_add_last_city, 0003_nutrition_schema, 0004_focus_session_client_id, 0005_catalog_foods, 0006_global_catalog, 0007_catalog_cleanup, 0008_multilingual_search, 0009_recipe_composition, 0010_personal_foods, 0011_personal_food_nulls, 0012_meal_nullable_macros, 0013_daily_planner, 0014_workout_foundation, 0015_workout_weekly_snapshots, 0016_workout_integrity, 0017_workout_sessions, 0018_session_integrity, 0019_mobile_auth_sessions, 0020_body_weights, 0021_food_favorites)" >&2
         exit 1
         ;;
 esac
@@ -359,7 +373,7 @@ schedule_entry_sets|uq_schedule_entry_sets_number|schedule_entry_exercise_id,set
 EOF
 fi
 
-if [ "$head" = "0018_session_integrity" ]; then
+if [ "${verify_session_integrity:-no}" = yes ]; then
     session_failure() {
         echo "Restore verification failed for $head: structural check failed: $1" >&2
         exit 1

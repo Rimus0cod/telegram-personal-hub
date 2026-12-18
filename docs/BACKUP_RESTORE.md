@@ -72,7 +72,7 @@ explicitly:
 
 ```bash
 export RESTORE_CONFIRM=hub_restore_20261115
-export EXPECTED_ALEMBIC_HEAD=0018_session_integrity
+export EXPECTED_ALEMBIC_HEAD=0021_food_favorites
 export PGMAINTENANCE_DB=postgres
 
 bash scripts/restore-postgres.sh \
@@ -116,6 +116,11 @@ older `create_all()` with a richer schema still verifies at `0002`.
 | `0016_workout_integrity` | same as `0015` | adds `source_template_exercise_id` indexes and the unique weekly source mapping |
 | `0017_workout_sessions` | same as `0016` plus `workout_sessions`, `workout_session_exercises`, `workout_session_sets` | all `0016` indexes plus session/history indexes |
 | `0018_session_integrity` | same as `0017` | adds session fingerprint columns, operation-key uniqueness and one-active-session index |
+| `0019_mobile_auth_sessions` | adds mobile_auth_challenges and user_sessions | adds challenge and token lookup indexes |
+| `0020_body_weights` | adds body_weights | adds uq_body_weights_user_day |
+| `0021_food_favorites` | adds food_favorites | adds uq_favorite_user_key |
+
+Keep dumps private. They include account and session metadata. A database dump excludes the Android signing key, APKs, deployment secrets and unsynced device drafts. Back those up separately where applicable.
 
 A `0002` backup legitimately does **not** contain
 `uq_focus_sessions_user_client`: that index is added by

@@ -245,3 +245,11 @@ def test_0016_sql_normalizers_handle_postgres_multiword_casts():
         )
         == "status='active'"
     )
+
+
+def test_restore_and_runbooks_cover_current_revision():
+    script = (REPO_ROOT / "scripts/restore-postgres.sh").read_text(encoding="utf-8")
+    assert any(LATEST_REVISION in line.strip().rstrip(")").split("|")
+               for line in script.splitlines() if line.strip().endswith(")"))
+    for name in ("DEPLOYMENT", "BACKUP_RESTORE", "MIGRATIONS"):
+        assert LATEST_REVISION in (REPO_ROOT / f"docs/{name}.md").read_text(encoding="utf-8")

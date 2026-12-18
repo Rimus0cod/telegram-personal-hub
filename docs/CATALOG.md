@@ -2,6 +2,8 @@
 
 This document describes the PostgreSQL-backed catalog architecture used by Nutrition. The catalog is the runtime source of truth; external providers are acquisition sources only.
 
+For the current endpoints including per-account favorites, see [API](API.md). Favorites store a user snapshot in food_favorites (0021). They do not modify the shared catalog. Dataset counts below are dated import snapshots.
+
 ## Canonical records
 
 `catalog_foods` is the canonical `FoodItem` table. It stores stable identity and a fast denormalized display/nutrient fallback:

@@ -1,0 +1,6 @@
+<resources>
+    <string name="app_name">Personal Hub Preview</string>
+    <string name="title_activity_main">Personal Hub Preview</string>
+    <string name="package_name">ua.pp.telegramhub.gym.preview</string>
+    <string name="custom_url_scheme">ua.pp.telegramhub.gym.preview</string>
+</resources>

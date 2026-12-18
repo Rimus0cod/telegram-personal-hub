@@ -12,7 +12,7 @@ cycles. The chain is covered by `backend/tests/test_migration_governance.py`.
 
 ## Immutability of published revisions
 
-Revisions `0001`–`0004` are **published and immutable**:
+All published revisions through `0021` are **published and immutable**:
 
 - never edit an existing revision file, its `revision` or `down_revision`;
 - never rename a revision;
@@ -145,6 +145,8 @@ Do not "fix" a failed migration by editing it. Inspect logs, fix forward with a
 new revision, or restore a verified backup.
 
 ## Verification
+
+When advancing head, extend `scripts/restore-postgres.sh`, its revision fixtures and the expected head in backup tests. Update this file, DEPLOYMENT.md and BACKUP_RESTORE.md together. CI checks the references and runs disposable restore tests.
 
 Before deploying:
 
