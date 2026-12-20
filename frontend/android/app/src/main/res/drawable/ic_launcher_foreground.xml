@@ -1,0 +1,11 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="1881"
+    android:viewportHeight="1881">
+    <!-- Stride: keep the artwork inside the circular launcher mask. -->
+    <group android:translateX="307" android:translateY="305">
+        <path android:fillColor="#000000" android:pathData="M532 318a47 47 0 1 0 94 0a47 47 0 1 0 -94 0Z M334 423 L398 350 Q404 344 420 345 L507 348 Q529 348 545 361 L611 412 L665 363 Q680 351 693 368 Q705 383 689 397 L632 454 Q615 472 594 459 L548 429 L509 480 L591 498 Q632 507 615 553 L541 658 Q526 681 510 667 Q497 655 513 634 L562 554 L455 548 L399 612 L276 743 Q261 757 247 742 Q236 731 246 711 L357 567 L482 395 L418 388 L369 450 Q354 468 337 455 Q322 444 334 423 Z" />
+        <path android:fillColor="#000000" android:pathData="M265 776 L615 669 L706 491 C746 423 855 468 817 539 L624 927 L658 927 L938 363 C977 285 1092 340 1051 418 L772 969 Q757 1002 718 1002 L258 1002 L215 931 Q201 909 216 873 L248 800 Q256 780 265 776 Z M314 927 L480 927 L576 754 L352 845 Z" />
+    </group>
+</vector>
