@@ -84,14 +84,15 @@ def postgres_engine():
         connection.execute(text(f'CREATE SCHEMA "{schema}"'))
 
     scoped = url.set(query={**dict(url.query), "options": f"-csearch_path={schema}"})
-    result = run_alembic(str(scoped), "upgrade", "head")
+    scoped_url = scoped.render_as_string(hide_password=False)
+    result = run_alembic(scoped_url, "upgrade", "head")
     if result.returncode != 0:
         with admin_engine.begin() as connection:
             connection.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
         admin_engine.dispose()
         raise AssertionError(f"{result.stdout}\n{result.stderr}")
 
-    engine = create_engine(str(scoped))
+    engine = create_engine(scoped)
     try:
         yield engine
     finally:

@@ -2455,7 +2455,7 @@ def postgres_schema():
 def _pg_scoped_url(url, schema):
     from sqlalchemy.engine import make_url
 
-    parsed = make_url(str(url))
+    parsed = make_url(url)
     return parsed.set(query={
         **dict(parsed.query),
         "options": f"-csearch_path={schema}",
@@ -2463,7 +2463,7 @@ def _pg_scoped_url(url, schema):
 
 
 def _pg_run(url, schema, *args):
-    return _run_alembic(str(_pg_scoped_url(url, schema)), *args)
+    return _run_alembic(_pg_scoped_url(url, schema).render_as_string(hide_password=False), *args)
 
 
 def _pg_exec(engine, schema, *statements):

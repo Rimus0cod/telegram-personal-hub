@@ -174,7 +174,7 @@ def test_concurrent_migrations_serialize_on_postgres():
     try:
         with admin_engine.connect() as connection:
             connection.execute(text(f'CREATE DATABASE "{database}"'))
-        database_url = str(admin_url.set(database=database))
+        database_url = admin_url.set(database=database).render_as_string(hide_password=False)
         env = os.environ.copy()
         env["DATABASE_URL"] = database_url
         command = [
