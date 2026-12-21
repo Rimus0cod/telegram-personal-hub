@@ -265,3 +265,83 @@ def test_parse_text_spoken_number_and_water_variants(api):
     assert uk_body["items"][0]["name"] == "Сир кисломолочний 5%"
     assert uk_body["items"][0]["grams"] == 200
     assert uk_body["items"][0]["meal_type"] == "breakfast"
+
+
+def test_parse_text_fat_percentage_after_comma_keeps_single_item(api):
+    _seed_catalog(api.db)
+    api.db.add_all([
+        PersonalFood(
+            user_id=api.user1.id,
+            name="Творог 9%",
+            kcal=160,
+            protein=18,
+            carbs=3,
+            fat=8.5,
+            serving_size=100,
+        ),
+        PersonalFood(
+            user_id=api.user1.id,
+            name="Творог 0% жира",
+            kcal=71,
+            protein=16,
+            carbs=1.8,
+            fat=0.1,
+            serving_size=100,
+        ),
+    ])
+    api.db.commit()
+    api.holder["user"] = api.user1
+
+    r = api.client.post(
+        "/api/v1/nutrition/parse-text",
+        json={"text": "200 грамм творога, 0 жира и банан.", "lang": "ru"},
+    )
+    assert r.status_code == 200
+    items = r.json()["items"]
+    assert [(i["name"], i["grams"]) for i in items] == [
+        ("Творог 0% жира", 200),
+        ("Банан", 120),
+    ]
+
+    r_word = api.client.post(
+        "/api/v1/nutrition/parse-text",
+        json={"text": "200 грамм творога, ноль жира и банан.", "lang": "ru"},
+    )
+    assert r_word.status_code == 200
+    assert [(i["name"], i["grams"]) for i in r_word.json()["items"]] == [
+        ("Творог 0% жира", 200),
+        ("Банан", 120),
+    ]
+
+    for trailing in ("200 грамм творога, 0%.", "200 грамм творога, 0%"):
+        r_pct = api.client.post(
+            "/api/v1/nutrition/parse-text",
+            json={"text": trailing, "lang": "ru"},
+        )
+        assert r_pct.status_code == 200
+        assert [(i["name"], i["grams"]) for i in r_pct.json()["items"]] == [
+            ("Творог 0% жира", 200),
+        ]
+
+    api.db.add(
+        PersonalFood(
+            user_id=api.user1.id,
+            name="Молоко 2.5%",
+            kcal=52,
+            protein=2.8,
+            carbs=4.7,
+            fat=2.5,
+            serving_size=100,
+        )
+    )
+    api.db.commit()
+
+    r_dec = api.client.post(
+        "/api/v1/nutrition/parse-text",
+        json={"text": "200 мл молока, 2,5% жира и банан", "lang": "ru"},
+    )
+    assert r_dec.status_code == 200
+    assert [(i["name"], i["grams"]) for i in r_dec.json()["items"]] == [
+        ("Молоко 2.5%", 200),
+        ("Банан", 120),
+    ]

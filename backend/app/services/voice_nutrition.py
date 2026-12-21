@@ -82,7 +82,8 @@ _COMPOUND_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
 # Spoken cardinal numbers mapped to (numeric_value, magnitude_scale).
 # Scales: 1000=thousands, 100=hundreds, 20=tens (20..90), 1=units/teens (0..19), 0=fractional (0.5).
 _SPOKEN_NUMBERS: dict[str, tuple[float, int]] = {
-    # Fractional / special
+    # Zero / Fractional / special
+    "ноль": (0.0, 1), "нуль": (0.0, 1), "zero": (0.0, 1),
     "пол": (0.5, 0), "пів": (0.5, 0), "половина": (0.5, 0), "половину": (0.5, 0), "half": (0.5, 0),
     "полтора": (1.5, 1), "полторы": (1.5, 1), "півтора": (1.5, 1), "півтори": (1.5, 1),
     "пару": (2.0, 1), "пара": (2.0, 1), "парочку": (2.0, 1),
@@ -178,13 +179,21 @@ _BARE_QTY_RE = re.compile(
     re.I,
 )
 
-_SPLIT_RE = re.compile(r"[,;+]+|\s+(?:и|та|і|а\s+также|plus|and)\s+", re.I)
+_SPLIT_RE = re.compile(r"(?:(?<!\d),(?!\d)|[;+])+|\s+(?:и|та|і|а\s+также|plus|and)\s+", re.I)
+
+
+@dataclass(frozen=True, slots=True)
+class _TokenizedText:
+    text: str
+    tokens: tuple[str, ...]
+    token_set: frozenset[str]
+    percentages: frozenset[str]
 
 
 @dataclass(frozen=True)
 class _Candidate:
     name: str
-    tokenized_texts: tuple[tuple[str, tuple[str, ...]], ...]
+    tokenized_texts: tuple[_TokenizedText, ...]
     kcal: float
     protein: float | None
     carbs: float | None
@@ -210,9 +219,9 @@ def invalidate_catalog_cache() -> None:
         _catalog_cache.clear()
 
 
-def _build_tokenized_texts(raw_texts: list[str]) -> tuple[tuple[str, tuple[str, ...]], ...]:
+def _build_tokenized_texts(raw_texts: list[str]) -> tuple[_TokenizedText, ...]:
     seen: set[str] = set()
-    out: list[tuple[str, tuple[str, ...]]] = []
+    out: list[_TokenizedText] = []
     for raw in raw_texts:
         s_low = (raw or "").lower().strip()
         if not s_low or s_low in seen:
@@ -220,7 +229,14 @@ def _build_tokenized_texts(raw_texts: list[str]) -> tuple[tuple[str, tuple[str, 
         seen.add(s_low)
         tokens = tuple(_tokenize(s_low))
         if tokens:
-            out.append((s_low, tokens))
+            out.append(
+                _TokenizedText(
+                    text=s_low,
+                    tokens=tokens,
+                    token_set=frozenset(tokens),
+                    percentages=frozenset(_extract_percentages(s_low)),
+                )
+            )
     return tuple(out)
 
 
@@ -264,8 +280,22 @@ def _normalize_word(word: str) -> str:
     return w
 
 
+_FAT_QUALIFIER_COMMA_RE = re.compile(
+    r"\s*(?:(?<!\d),|,(?!\d))\s*(?=(?:\d+(?:[.,]\d+)?\s*(?:%|процент[аові]*\b)(?:\s+жир[а-яіїєґ]*\b)?|"
+    r"\d+(?:[.,]\d+)?\s*жир[а-яіїєґ]*\b|"
+    r"(?:обезжирен[а-яёіїєґ]*|знежирен[а-яіїєґ]*|нежирн[а-яёіїєґ]*)\b))",
+    re.I,
+)
+_BARE_FAT_PCT_RE = re.compile(r"\b(\d+(?:[.,]\d+)?)\s+(жир(?:а|ности|ності)?)\b", re.I)
+_PCT_RE = re.compile(r"(\d+(?:[.,]\d+)?)\s*%")
+
+
 def _tokenize(text: str) -> list[str]:
-    return [t for t in (_normalize_word(part) for part in re.findall(r"[a-zа-яіїєґё0-9']+", text.lower())) if len(t) >= 2]
+    return [
+        t
+        for t in (_normalize_word(part) for part in re.findall(r"[a-zа-яіїєґё0-9']+", text.lower()))
+        if len(t) >= 2 or t.isdigit()
+    ]
 
 
 def _format_number(value: float) -> str:
@@ -457,8 +487,9 @@ def _parse_clause(raw_clause: str) -> tuple[str, int | None, bool]:
         qty = _NUMBER_WORDS.get(num_raw)
         if qty is None:
             qty = float(num_raw)
-        rest = clause[bare.end() :].strip()
-        return rest, max(1, min(10000, int(round(qty * _default_piece_grams(rest, 100))))), True
+        if qty > 0:
+            rest = clause[bare.end() :].strip()
+            return rest, max(1, min(10000, int(round(qty * _default_piece_grams(rest, 100))))), True
 
     return clause, None, False
 
@@ -508,8 +539,8 @@ def _get_shared_catalog_cache(db: Session, lang: str) -> _CatalogCacheEntry:
                 source="catalog",
             )
         )
-        for _s_low, toks in tokenized:
-            for tok in toks:
+        for entry in tokenized:
+            for tok in entry.tokens:
                 temp_index.setdefault(_index_key(tok), set()).add(idx)
 
     entry = _CatalogCacheEntry(
@@ -577,28 +608,48 @@ def _load_user_candidates(db: Session, user: User) -> list[_Candidate]:
     return candidates
 
 
+def _extract_percentages(text: str) -> set[str]:
+    out: set[str] = set()
+    for match in _PCT_RE.finditer(text):
+        raw = match.group(1).replace(",", ".")
+        try:
+            val = float(raw)
+        except ValueError:
+            continue
+        out.add(f"{val:g}")
+    return out
+
+
 def _score_candidate(query: str, q_tokens: list[str], candidate: _Candidate) -> float:
     q_low = query.lower().strip()
+    q_pcts = _extract_percentages(q_low)
     best = 0.0
     source_bonus = 0.15 if candidate.source == "personal" else (0.08 if candidate.source == "recent" else 0.0)
-    for s_low, c_tokens in candidate.tokenized_texts:
-        if s_low == q_low:
+    for entry in candidate.tokenized_texts:
+        if entry.text == q_low:
             return 10.0 + source_bonus
-        if not c_tokens or not q_tokens:
+        if not entry.tokens or not q_tokens:
             continue
-        c_set = set(c_tokens)
         overlap = sum(
             1
             for qt in q_tokens
-            if qt in c_set or any(ct.startswith(qt) or qt.startswith(ct) for ct in c_set if min(len(qt), len(ct)) >= 3)
+            if qt in entry.token_set
+            or any(ct.startswith(qt) or qt.startswith(ct) for ct in entry.token_set if min(len(qt), len(ct)) >= 3)
         )
         if overlap == 0:
             continue
         coverage = overlap / len(q_tokens)
-        precision = overlap / len(c_tokens)
+        precision = overlap / len(entry.tokens)
         score = coverage * 2.0 + precision
-        if q_low in s_low:
+        if q_low in entry.text:
             score += 0.5
+        if q_pcts:
+            if not entry.percentages:
+                score -= 0.5
+            elif q_pcts & entry.percentages:
+                score += 2.0
+            else:
+                score -= 1.5
         if score > best:
             best = score
     return (best + source_bonus) if best > 0 else 0.0
@@ -640,6 +691,10 @@ def parse_nutrition_text(db: Session, user: User, text: str, lang: str = "ru") -
             primary_meal_type = section_meal_type
         seg_water, working = _extract_water_ml(seg_text)
         total_water_ml = min(5000, total_water_ml + seg_water)
+        # Keep fat-percentage qualifiers (e.g. "200 г творога, 0 жира") attached
+        # to the preceding food instead of splitting on Whisper's comma.
+        working = _FAT_QUALIFIER_COMMA_RE.sub(" ", working)
+        working = _BARE_FAT_PCT_RE.sub(r"\1% \2", working)
 
         for raw_clause in _SPLIT_RE.split(working):
             query, explicit_grams, _is_pieces = _parse_clause(raw_clause)

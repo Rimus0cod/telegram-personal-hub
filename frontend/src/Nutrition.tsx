@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ChevronLeft, ChevronRight, Plus, Search, Trash2, Utensils, X, ChefHat, Flame, Bookmark, Camera, Barcode, LoaderCircle, Download, Copy, Settings2, Clock3, Droplets, Minus, Mic, Square } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Plus, Search, Trash2, Utensils, X, ChefHat, Flame, Bookmark, Camera, Barcode, LoaderCircle, Download, Copy, Settings2, Clock3, Droplets, Minus, Mic, Square, ArrowLeftRight } from 'lucide-react';
 import {
   allFoods,
   enrichFood,
@@ -17,6 +17,7 @@ import { parseNutrient } from './nutrient-parse';
 import { scaleFoodNutrition } from './nutrition-serving';
 import PromptDialog from './PromptDialog';
 import { buildCsv } from './csv';
+import { upsertWaterCache, type WaterRow } from './api/waterCache';
 import {
   cancelAudioRecordNative,
   canUseNativeAudioRecord,
@@ -130,11 +131,11 @@ export default function Nutrition({request,initData,setNotice,widgetLink,openGoa
  const start=monday(today);start.setDate(start.getDate()+weekOffset*7);const end=new Date(start);end.setDate(end.getDate()+6);const days=Array.from({length:7},(_,i)=>{const d=new Date(start);d.setDate(d.getDate()+i);return d});
  const data=useQuery({queryKey:['nutrition',iso(start)],queryFn:()=>request(`/nutrition?from=${iso(start)}&to=${iso(end)}`) as Promise<Meal[]>,enabled:!!initData});
  const profile=useQuery({queryKey:['me'],queryFn:()=>request('/auth/me'),enabled:!!initData});
- const waterQuery=useQuery({queryKey:['progress','water'],queryFn:()=>request('/progress/water') as Promise<{day:string;ml:number}[]>,enabled:!!initData,retry:false});
+ const waterQuery=useQuery({queryKey:['progress','water'],queryFn:()=>request('/progress/water') as Promise<WaterRow[]>,enabled:!!initData,retry:false});
  const weightsQuery=useQuery({queryKey:['progress','weight'],queryFn:()=>request('/progress/weight') as Promise<{day:string;grams:number}[]>,enabled:!!initData&&goalMode==='auto',retry:false});
  useEffect(()=>{if(profile.data){setTarget(profile.data.calorie_target||2000);setProteinTarget(profile.data.protein_target||120);setCarbsTarget(profile.data.carbs_target||250);setFatTarget(profile.data.fat_target||70);setWaterTarget(profile.data.water_target_ml||2200)}},[profile.data]);
  useEffect(()=>{const latest=weightsQuery.data?.[0];if(latest)setBodyWeight(String(Math.round(latest.grams/100)/10))},[weightsQuery.data]);
- const addWater=useMutation({mutationFn:(delta_ml:number)=>request(`/progress/water/${selected}/add`,{method:'POST',body:JSON.stringify({delta_ml})}) as Promise<{day:string;ml:number}>,onSuccess:(res,delta_ml)=>{qc.setQueryData<{day:string;ml:number}[]>(['progress','water'],old=>{const list=old??[];const rest=list.filter(item=>item.day!==res.day);return [{day:res.day,ml:res.ml},...rest].sort((a,b)=>b.day.localeCompare(a.day))});setNotice(delta_ml>0?t('+{ml} мл воды',{ml:delta_ml}):t('Вода обновлена'))},onError:()=>setNotice(t('Не удалось сохранить воду'))});
+ const addWater=useMutation({mutationFn:(delta_ml:number)=>request(`/progress/water/${selected}/add`,{method:'POST',body:JSON.stringify({delta_ml})}) as Promise<WaterRow>,onSuccess:(res,delta_ml)=>{upsertWaterCache(qc,res);setNotice(delta_ml>0?t('+{ml} мл воды',{ml:delta_ml}):t('Вода обновлена'))},onError:()=>setNotice(t('Не удалось сохранить воду'))});
  const saveTarget=useMutation({mutationFn:(payload:any)=>request('/auth/preferences',{method:'PATCH',body:JSON.stringify(payload)}),onSuccess:()=>{qc.invalidateQueries({queryKey:['me']});setNotice(t('Цели сохранены'))},onError:(e:any)=>setNotice(t('Не удалось сохранить цели: {error}',{error:friendlyError(e,t)}))});
  const saved=useQuery({queryKey:['nutrition-recipes'],queryFn:()=>request('/nutrition/recipes') as Promise<SavedRecipe[]>,enabled:!!initData});
  useEffect(()=>{const timer=setTimeout(()=>setRemoteSearch(search.trim()),450);return()=>clearTimeout(timer)},[search]);
@@ -443,8 +444,8 @@ export default function Nutrition({request,initData,setNotice,widgetLink,openGoa
     })});
    }
    if(saveWater){
-    const res=await request(`/progress/water/${selected}/add`,{method:'POST',body:JSON.stringify({delta_ml:waterMl})}) as {day:string;ml:number};
-    qc.setQueryData<{day:string;ml:number}[]>(['progress','water'],old=>{const list=old??[];const rest=list.filter(w=>w.day!==res.day);return [{day:res.day,ml:res.ml},...rest].sort((a,b)=>b.day.localeCompare(a.day))});
+    const res=await request(`/progress/water/${selected}/add`,{method:'POST',body:JSON.stringify({delta_ml:waterMl})}) as WaterRow;
+    upsertWaterCache(qc,res);
    }
    await qc.invalidateQueries({queryKey:['nutrition']});
    const summary=chosen.length&&saveWater
@@ -560,28 +561,51 @@ export default function Nutrition({request,initData,setNotice,widgetLink,openGoa
      </>:<div className="voice-confirm">
       {parsedResult.transcript&&<div className="voice-transcript">{parsedResult.transcript}</div>}
       {(()=>{
+       const updateParsedItem=(idx:number,patch:Partial<ParsedItem>)=>setParsedResult(prev=>prev?{...prev,items:prev.items.map((it,i)=>i===idx?{...it,...patch}:it)}:prev);
+       const voiceSourceLabel=(source:string)=>{
+        if(source==='personal')return t('личное');
+        if(source==='recent')return t('из недавних');
+        return t('из каталога');
+       };
+       const groups=mealTypes.map(([value,label])=>{
+        const entries=parsedResult.items.map((item,idx)=>({item,idx})).filter(({item})=>item.meal_type===value);
+        const kcal=entries.reduce((sum,{item})=>item.matched&&item.checked?sum+Math.round(item.kcal_per_100g*Math.max(1,item.grams)/100):sum,0);
+        return {value,label,entries,kcal};
+       }).filter(g=>g.entries.length>0);
+       const multiGroup=groups.length>1;
        const activeMeals=new Set(parsedResult.items.length?parsedResult.items.map(it=>it.meal_type):[parsedMealType]);
-       return <div className="meal-type-chips">{mealTypes.map(([value,label])=><button key={value} type="button" className={activeMeals.has(value)?'active':''} onClick={()=>{setParsedMealType(value);setParsedResult(prev=>prev?{...prev,items:prev.items.map(it=>({...it,meal_type:value}))}:prev)}}>{t(label)}</button>)}</div>;
-      })()}
-      {parsedResult.water_ml>0&&<div className="voice-item voice-water-row">
-       <input type="checkbox" checked={parsedWaterChecked} onChange={e=>setParsedWaterChecked(e.target.checked)} aria-label={t('Вода')}/>
-       <Droplets size={16} className="voice-water-icon"/>
-       <div><b>{t('Вода')}</b></div>
-       <label className="meal-portion"><input type="number" min="50" max="5000" step="50" aria-label={t('Вода, мл')} value={parsedResult.water_ml} onChange={e=>{const next=Number(e.target.value);setParsedResult(prev=>prev?{...prev,water_ml:Number.isFinite(next)?next:0}:prev)}}/><small>{t('мл')}</small></label>
-      </div>}
-      {parsedResult.items.map((item,idx)=>{const ratio=Math.max(1,item.grams)/100;return <div key={`${item.query}-${idx}`} className={`voice-item ${item.matched?'':'unmatched'}`}>
-       <input type="checkbox" checked={item.checked} disabled={!item.matched} onChange={e=>setParsedResult(prev=>prev?{...prev,items:prev.items.map((it,i)=>i===idx?{...it,checked:e.target.checked}:it)}:prev)}/>
-       <div>
-        <b>{item.name}</b>
-        {item.matched?<small>{Math.round(item.kcal_per_100g*ratio)} {t('ккал')} · {t('Б')} {item.protein_per_100g==null?t('н/д'):Math.round(item.protein_per_100g*ratio)} · {t('У')} {item.carbs_per_100g==null?t('н/д'):Math.round(item.carbs_per_100g*ratio)} · {t('Ж')} {item.fat_per_100g==null?t('н/д'):Math.round(item.fat_per_100g*ratio)} · {item.source==='personal'?t('личное'):item.source==='recent'?t('из недавних'):t('из каталога')}</small>:<small>{t('Не найдено в каталоге')}</small>}
-        {item.matched&&<div className="voice-item-meta">
-         <select className="voice-meal-select" aria-label={t('Приём пищи')} value={item.meal_type} onChange={e=>setParsedResult(prev=>prev?{...prev,items:prev.items.map((it,i)=>i===idx?{...it,meal_type:e.target.value}:it)}:prev)}>
-          {mealTypes.map(([value,label])=><option key={value} value={value}>{t(label)}</option>)}
-         </select>
+       return <>
+        <div className="meal-type-chips">{mealTypes.map(([value,label])=><button key={value} type="button" className={activeMeals.has(value)?'active':''} onClick={()=>{setParsedMealType(value);setParsedResult(prev=>prev?{...prev,items:prev.items.map(it=>({...it,meal_type:value}))}:prev)}}>{t(label)}</button>)}</div>
+        {parsedResult.water_ml>0&&<div className="voice-item voice-water-row">
+         <input type="checkbox" checked={parsedWaterChecked} onChange={e=>setParsedWaterChecked(e.target.checked)} aria-label={t('Вода')}/>
+         <Droplets size={16} className="voice-water-icon"/>
+         <div><b>{t('Вода')}</b></div>
+         <label className="meal-portion"><input type="number" min="50" max="5000" step="50" aria-label={t('Вода, мл')} value={parsedResult.water_ml} onChange={e=>{const next=Number(e.target.value);setParsedResult(prev=>prev?{...prev,water_ml:Number.isFinite(next)?next:0}:prev)}}/><small>{t('мл')}</small></label>
         </div>}
-       </div>
-       {item.matched&&<label className="meal-portion"><input type="number" min="1" max="10000" value={item.grams} onChange={e=>setParsedResult(prev=>prev?{...prev,items:prev.items.map((it,i)=>i===idx?{...it,grams:Number(e.target.value)}:it)}:prev)}/><small>{t('г')}</small></label>}
-      </div>})}
+        {groups.map(group=><div key={group.value} className="voice-meal-group">
+         {multiGroup&&<div className="voice-group-head"><span>{t(group.label)}</span><small>{group.kcal} {t('ккал')}</small></div>}
+         {group.entries.map(({item,idx})=>{
+          const ratio=Math.max(1,item.grams)/100;
+          return <div key={`${item.query}-${idx}`} className={`voice-item ${item.matched?'':'unmatched'}`}>
+           <input type="checkbox" checked={item.checked} disabled={!item.matched} onChange={e=>updateParsedItem(idx,{checked:e.target.checked})}/>
+           <div>
+            <b>{item.name}</b>
+            {item.matched?<small>{Math.round(item.kcal_per_100g*ratio)} {t('ккал')} · {t('Б')} {item.protein_per_100g==null?t('н/д'):Math.round(item.protein_per_100g*ratio)} · {t('У')} {item.carbs_per_100g==null?t('н/д'):Math.round(item.carbs_per_100g*ratio)} · {t('Ж')} {item.fat_per_100g==null?t('н/д'):Math.round(item.fat_per_100g*ratio)} · {voiceSourceLabel(item.source)}</small>:<small>{t('Не найдено в каталоге')}</small>}
+           </div>
+           {item.matched&&<div className="voice-item-controls">
+            <label className="meal-portion"><input type="number" min="1" max="10000" value={item.grams} onChange={e=>updateParsedItem(idx,{grams:Number(e.target.value)})}/><small>{t('г')}</small></label>
+            <label className="voice-move-btn" title={t('Приём пищи')}>
+             <ArrowLeftRight size={14}/>
+             <select aria-label={t('Приём пищи')} value={item.meal_type} onChange={e=>updateParsedItem(idx,{meal_type:e.target.value})}>
+              {mealTypes.map(([value,label])=><option key={value} value={value}>{t(label)}</option>)}
+             </select>
+            </label>
+           </div>}
+          </div>;
+         })}
+        </div>)}
+       </>;
+      })()}
       <div className="voice-confirm-actions">
        <button type="button" className="secondary-button" disabled={voiceBusy} onClick={()=>{setParsedResult(null);setVoiceError('')}}>{t('Заново')}</button>
        <button type="button" className="primary-button" disabled={voiceBusy} onClick={()=>void confirmParsedItems()}>{voiceBusy?<LoaderCircle className="spin" size={16}/>:null}{t('Добавить в дневник')}</button>

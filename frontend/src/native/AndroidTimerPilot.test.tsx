@@ -413,7 +413,7 @@ describe('Android Timer Pilot (Stage 2.1)', () => {
     for (let i = 0; i < 5; i += 1) {
       fireEvent.click(platformLabel);
     }
-    expect(screen.getByText('Тест таймера отдыха')).toBeInTheDocument();
+    expect(await screen.findByText('Тест таймера отдыха')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Назад' }));
     expect(screen.queryByText('Тест таймера отдыха')).not.toBeInTheDocument();
     delete (window as unknown as { Telegram?: unknown }).Telegram;
