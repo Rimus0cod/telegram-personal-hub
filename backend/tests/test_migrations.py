@@ -2665,6 +2665,49 @@ _PG_MEAL_COLUMNS = (
 # `alembic upgrade head` must produce on an empty database. It is independent
 # of `Base.metadata` and the ORM models, exactly like the SQLite snapshot.
 _PG_EXPECTED_SCHEMA = {
+    "mobile_auth_challenges": {
+        "columns": {
+            "id": ("INTEGER", False, "<sequence>"),
+            "challenge_id": ("VARCHAR(64)", False, None),
+            "nonce_hash": ("VARCHAR(64)", False, None),
+            "code_challenge": ("VARCHAR(128)", False, None),
+            # Fresh installs create these tables in 0001 with ORM-side defaults.
+            # The SQL defaults in 0019 apply only when upgrading older databases.
+            "device_name": ("VARCHAR(120)", False, None),
+            "status": ("VARCHAR(16)", False, None),
+            "user_id": ("INTEGER", True, None),
+            "created_at": ("TIMESTAMP WITH TIME ZONE", False, None),
+            "expires_at": ("TIMESTAMP WITH TIME ZONE", False, None),
+            "approved_at": ("TIMESTAMP WITH TIME ZONE", True, None),
+            "consumed_at": ("TIMESTAMP WITH TIME ZONE", True, None),
+        },
+        "indexes": {
+            "ix_mobile_auth_challenges_challenge_id": (("challenge_id",), True),
+            "ix_mobile_auth_challenges_nonce_hash": (("nonce_hash",), True),
+            "ix_mobile_auth_challenges_user_id": (("user_id",), False),
+        },
+    },
+    "user_sessions": {
+        "columns": {
+            "id": ("INTEGER", False, "<sequence>"),
+            "user_id": ("INTEGER", False, None),
+            "device_name": ("VARCHAR(120)", False, None),
+            "access_token_hash": ("VARCHAR(64)", False, None),
+            "refresh_token_hash": ("VARCHAR(64)", False, None),
+            "previous_refresh_token_hash": ("VARCHAR(64)", True, None),
+            "access_expires_at": ("TIMESTAMP WITH TIME ZONE", False, None),
+            "refresh_expires_at": ("TIMESTAMP WITH TIME ZONE", False, None),
+            "revoked_at": ("TIMESTAMP WITH TIME ZONE", True, None),
+            "created_at": ("TIMESTAMP WITH TIME ZONE", False, None),
+            "last_used_at": ("TIMESTAMP WITH TIME ZONE", False, None),
+        },
+        "indexes": {
+            "ix_user_sessions_user_id": (("user_id",), False),
+            "ix_user_sessions_access_token_hash": (("access_token_hash",), True),
+            "ix_user_sessions_refresh_token_hash": (("refresh_token_hash",), True),
+            "ix_user_sessions_previous_refresh_token_hash": (("previous_refresh_token_hash",), False),
+        },
+    },
     "users": {
         "columns": {
             "id": ("INTEGER", False, "<sequence>"),

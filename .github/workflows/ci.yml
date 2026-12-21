@@ -63,6 +63,15 @@ jobs:
         env:
           VITE_PREVIEW: 'true'
       - run: npx --no-install cap sync android
+      - name: Cache Robolectric artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.m2/repository
+            ~/.robolectric-cache
+          key: robolectric-${{ runner.os }}-${{ hashFiles('frontend/android/app/build.gradle', 'frontend/android/variables.gradle') }}
+          restore-keys: |
+            robolectric-${{ runner.os }}-
       - working-directory: frontend/android
         run: bash gradlew --no-daemon :app:testPersonalUnitTest :app:assemblePreview
       - name: Verify signature and separate preview package
