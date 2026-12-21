@@ -3,6 +3,7 @@ import {
   DEFAULT_MACRO_PERCENTAGES,
   MAX_CALORIE_TARGET,
   MIN_CALORIE_TARGET,
+  calculateAutoNutritionTargets,
   calculateMacroGrams,
   isValidCalorieTarget,
   macroCalories,
@@ -91,5 +92,64 @@ describe('nutrition macro calculator', () => {
       fat: 111,
       caloriesFromMacros: 1999,
     });
+  });
+
+  it('estimates calorie and macro targets from body parameters', () => {
+    const maleRecomp = calculateAutoNutritionTargets({
+      sex: 'male',
+      age: 18,
+      heightCm: 175,
+      weightKg: 72,
+      activity: 'moderate',
+      goal: 'recomp',
+    });
+    expect(maleRecomp).not.toBeNull();
+    expect(maleRecomp!.calories).toBeGreaterThan(2000);
+    expect(maleRecomp!.protein).toBe(144);
+    expect(validateNutritionTargets(maleRecomp!)).toBeNull();
+
+    const femaleLose = calculateAutoNutritionTargets({
+      sex: 'female',
+      age: 28,
+      heightCm: 165,
+      weightKg: 60,
+      activity: 'light',
+      goal: 'lose',
+    });
+    expect(femaleLose).not.toBeNull();
+    expect(femaleLose!.calories).toBeLessThan(maleRecomp!.calories);
+    expect(femaleLose!.protein).toBe(120);
+    expect(validateNutritionTargets(femaleLose!)).toBeNull();
+
+    const gain = calculateAutoNutritionTargets({
+      sex: 'male',
+      age: 25,
+      heightCm: 180,
+      weightKg: 75,
+      activity: 'moderate',
+      goal: 'gain',
+    });
+    expect(gain!.calories).toBeGreaterThan(maleRecomp!.calories);
+
+    expect(
+      calculateAutoNutritionTargets({
+        sex: 'male',
+        age: 10,
+        heightCm: 175,
+        weightKg: 72,
+        activity: 'moderate',
+        goal: 'maintain',
+      }),
+    ).toBeNull();
+    expect(
+      calculateAutoNutritionTargets({
+        sex: 'female',
+        age: 25,
+        heightCm: 165,
+        weightKg: 0,
+        activity: 'sedentary',
+        goal: 'maintain',
+      }),
+    ).toBeNull();
   });
 });

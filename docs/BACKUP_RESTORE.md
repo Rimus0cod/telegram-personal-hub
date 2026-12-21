@@ -72,7 +72,7 @@ explicitly:
 
 ```bash
 export RESTORE_CONFIRM=hub_restore_20261115
-export EXPECTED_ALEMBIC_HEAD=0021_food_favorites
+export EXPECTED_ALEMBIC_HEAD=0022_water_logs
 export PGMAINTENANCE_DB=postgres
 
 bash scripts/restore-postgres.sh \
@@ -119,6 +119,7 @@ older `create_all()` with a richer schema still verifies at `0002`.
 | `0019_mobile_auth_sessions` | adds mobile_auth_challenges and user_sessions | adds challenge and token lookup indexes |
 | `0020_body_weights` | adds body_weights | adds uq_body_weights_user_day |
 | `0021_food_favorites` | adds food_favorites | adds uq_favorite_user_key |
+| `0022_water_logs` | adds water_logs and users.water_target_ml | adds uq_water_logs_user_day |
 
 Keep dumps private. They include account and session metadata. A database dump excludes the Android signing key, APKs, deployment secrets and unsynced device drafts. Back those up separately where applicable.
 

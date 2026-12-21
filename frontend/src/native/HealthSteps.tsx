@@ -10,7 +10,7 @@ const bridge=registerPlugin<Record<Operation,(request:{owner:number})=>Promise<S
 }>('HealthSteps');
 
 // Keep step totals out of local storage, query persistence, widget data and network requests.
-export default function HealthSteps({owner,profile=false,day}:{owner:number;profile?:boolean;day:string}) {
+export default function HealthSteps({owner,profile=false,day,goal}:{owner:number;profile?:boolean;day:string;goal?:number}) {
   const {t,formatNumber}=useI18n();
   const [status,setStatus]=useState<Status>();
   const [busy,setBusy]=useState(false);
@@ -44,13 +44,17 @@ export default function HealthSteps({owner,profile=false,day}:{owner:number;prof
   },[owner,day]);
   if(!profile){
     if(status?.state!=='on')return null;
-    return <section className="hub-panel hub-row steps-today">
+    return <section className={goal?'daily-steps':'hub-panel steps-today'}>
+      <div className="hub-row">
       <b><Footprints size={18}/>{t('Шаги')}</b>
       <button type="button" disabled={busy} className="secondary-button" aria-label={t('Обновить шаги')}
         onClick={()=>void read('today')}>
-        {status.count===undefined?t('Нет данных'):formatNumber(status.count)}
+        {status.count===undefined?t('Нет данных'):<span>{formatNumber(status.count)}</span>}
+        {goal&&status.count!==undefined&&<span className="daily-target">/ {formatNumber(goal)}</span>}
         <RefreshCw size={15} className={busy?'spin':''}/>
       </button>
+      </div>
+      {goal&&status.count!==undefined&&<progress aria-label={t('Шаги')} max={goal} value={Math.min(goal,status.count)}/>}
     </section>;
   }
   const on=status?.state==='on'||status?.state==='error';

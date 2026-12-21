@@ -36,6 +36,7 @@ def _serialize_user(user: User) -> dict:
         "protein_target": user.protein_target,
         "carbs_target": user.carbs_target,
         "fat_target": user.fat_target,
+        "water_target_ml": user.water_target_ml,
     }
 
 
@@ -49,6 +50,7 @@ class PreferencesInput(BaseModel):
     protein_target: int = Field(default=120, ge=0, le=1000)
     carbs_target: int = Field(default=250, ge=0, le=1500)
     fat_target: int = Field(default=70, ge=0, le=500)
+    water_target_ml: int | None = Field(default=None, ge=500, le=10000)
 
 
 @router.patch("/preferences")
@@ -61,12 +63,15 @@ def update_preferences(
     user.protein_target = payload.protein_target
     user.carbs_target = payload.carbs_target
     user.fat_target = payload.fat_target
+    if payload.water_target_ml is not None:
+        user.water_target_ml = payload.water_target_ml
     db.commit()
     return {
         "calorie_target": user.calorie_target,
         "protein_target": user.protein_target,
         "carbs_target": user.carbs_target,
         "fat_target": user.fat_target,
+        "water_target_ml": user.water_target_ml,
     }
 
 

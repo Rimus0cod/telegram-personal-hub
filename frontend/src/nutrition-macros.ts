@@ -126,3 +126,55 @@ export function calculateMacroGrams(
     caloriesFromMacros: macroCalories({ protein, carbs, fat }),
   };
 }
+
+export type BiologicalSex = 'male' | 'female';
+export type ActivityLevel = 'sedentary' | 'light' | 'moderate' | 'active';
+export type NutritionGoal = 'lose' | 'recomp' | 'maintain' | 'gain';
+
+export interface BodyProfileInput {
+  sex: BiologicalSex;
+  age: number;
+  heightCm: number;
+  weightKg: number;
+  activity: ActivityLevel;
+  goal: NutritionGoal;
+}
+
+const ACTIVITY_MULTIPLIERS: Record<ActivityLevel, number> = {
+  sedentary: 1.2,
+  light: 1.375,
+  moderate: 1.55,
+  active: 1.725,
+};
+
+const GOAL_ADJUSTMENTS: Record<NutritionGoal, { kcalDelta: number; proteinPerKg: number; fatShare: number }> = {
+  lose: { kcalDelta: -400, proteinPerKg: 2.0, fatShare: 0.25 },
+  recomp: { kcalDelta: -150, proteinPerKg: 2.0, fatShare: 0.25 },
+  maintain: { kcalDelta: 0, proteinPerKg: 1.6, fatShare: 0.28 },
+  gain: { kcalDelta: 300, proteinPerKg: 1.8, fatShare: 0.25 },
+};
+
+/** Estimate daily calorie & macro targets with Mifflin-St Jeor (reference only). */
+export function calculateAutoNutritionTargets(input: BodyProfileInput): NutritionTargets | null {
+  const { sex, age, heightCm, weightKg, activity, goal } = input;
+  if (
+    !Number.isFinite(age) || age < 14 || age > 100 ||
+    !Number.isFinite(heightCm) || heightCm < 120 || heightCm > 240 ||
+    !Number.isFinite(weightKg) || weightKg < 30 || weightKg > 250
+  ) {
+    return null;
+  }
+  const bmr = 10 * weightKg + 6.25 * heightCm - 5 * age + (sex === 'male' ? 5 : -161);
+  const tdee = bmr * ACTIVITY_MULTIPLIERS[activity];
+  const cfg = GOAL_ADJUSTMENTS[goal];
+  const rawCalories = Math.round((tdee + cfg.kcalDelta) / 10) * 10;
+  const calories = Math.min(MAX_CALORIE_TARGET, Math.max(1200, rawCalories));
+  const protein = Math.min(MAX_PROTEIN_TARGET, Math.max(40, Math.round(weightKg * cfg.proteinPerKg)));
+  const fat = Math.min(
+    MAX_FAT_TARGET,
+    Math.max(30, Math.round((calories * cfg.fatShare) / MACRO_CALORIES_PER_GRAM.fat)),
+  );
+  const remainingKcal = Math.max(0, calories - protein * 4 - fat * 9);
+  const carbs = Math.min(MAX_CARBS_TARGET, Math.round(remainingKcal / MACRO_CALORIES_PER_GRAM.carbs));
+  return { calories, protein, carbs, fat };
+}

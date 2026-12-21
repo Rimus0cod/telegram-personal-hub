@@ -1,21 +1,38 @@
 package ua.pp.telegramhub.gym;
 
+import android.Manifest;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.media.MediaRecorder;
 import android.net.Uri;
+import android.os.Build;
+import android.util.Base64;
 import androidx.core.content.FileProvider;
+import com.getcapacitor.JSObject;
+import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import com.getcapacitor.annotation.Permission;
+import com.getcapacitor.annotation.PermissionCallback;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
 
-@CapacitorPlugin(name = "NativeUtils")
+@CapacitorPlugin(
+    name = "NativeUtils",
+    permissions = {
+        @Permission(strings = { Manifest.permission.RECORD_AUDIO }, alias = "microphone"),
+    }
+)
 public class NativeUtilsPlugin extends Plugin {
+    private MediaRecorder audioRecorder = null;
+    private File audioFile = null;
 
     @PluginMethod
     public void copyToClipboard(PluginCall call) {
@@ -91,6 +108,139 @@ public class NativeUtilsPlugin extends Plugin {
             });
         } catch (Exception e) {
             call.reject("Failed to share file", e);
+        }
+    }
+
+    @PluginMethod
+    public void startAudioRecord(PluginCall call) {
+        if (getPermissionState("microphone") != PermissionState.GRANTED) {
+            requestPermissionForAlias("microphone", call, "audioPermissionCallback");
+            return;
+        }
+        beginRecording(call);
+    }
+
+    @PermissionCallback
+    private void audioPermissionCallback(PluginCall call) {
+        if (getPermissionState("microphone") == PermissionState.GRANTED) {
+            beginRecording(call);
+        } else {
+            call.reject("Microphone permission denied", "PERMISSION_DENIED");
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private synchronized void beginRecording(PluginCall call) {
+        cleanupRecorder(true);
+        try {
+            File outFile = new File(
+                getContext().getCacheDir(),
+                "voice_" + System.currentTimeMillis() + ".m4a"
+            );
+            MediaRecorder recorder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                ? new MediaRecorder(getContext())
+                : new MediaRecorder();
+            recorder.setAudioSource(MediaRecorder.AudioSource.MIC);
+            recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
+            recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
+            recorder.setAudioSamplingRate(16000);
+            recorder.setAudioEncodingBitRate(64000);
+            recorder.setAudioChannels(1);
+            recorder.setOutputFile(outFile.getAbsolutePath());
+            recorder.prepare();
+            recorder.start();
+            audioRecorder = recorder;
+            audioFile = outFile;
+            call.resolve();
+        } catch (Exception e) {
+            cleanupRecorder(true);
+            call.reject("Failed to start audio recording: " + e.getMessage(), "RECORD_START_FAILED", e);
+        }
+    }
+
+    @PluginMethod
+    public synchronized void stopAudioRecord(PluginCall call) {
+        MediaRecorder recorder = audioRecorder;
+        File file = audioFile;
+        audioRecorder = null;
+        audioFile = null;
+        if (recorder == null || file == null) {
+            if (file != null) {
+                file.delete();
+            }
+            call.reject("No active recording", "NO_RECORDING");
+            return;
+        }
+        try {
+            try {
+                recorder.stop();
+            } finally {
+                recorder.reset();
+                recorder.release();
+            }
+            if (!file.exists() || file.length() == 0L) {
+                call.reject("Recording is empty", "EMPTY_RECORDING");
+                return;
+            }
+            byte[] bytes = readAllBytes(file);
+            String base64 = Base64.encodeToString(bytes, Base64.NO_WRAP);
+            JSObject result = new JSObject();
+            result.put("base64", base64);
+            result.put("mimeType", "audio/mp4");
+            call.resolve(result);
+        } catch (Exception e) {
+            call.reject("Failed to stop audio recording: " + e.getMessage(), "RECORD_STOP_FAILED", e);
+        } finally {
+            file.delete();
+        }
+    }
+
+    @PluginMethod
+    public synchronized void cancelAudioRecord(PluginCall call) {
+        cleanupRecorder(true);
+        call.resolve();
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        cleanupRecorder(true);
+        super.handleOnDestroy();
+    }
+
+    private synchronized void cleanupRecorder(boolean deleteFile) {
+        if (audioRecorder != null) {
+            try {
+                audioRecorder.stop();
+            } catch (Exception ignored) {
+                // Ignore stop failures during cleanup.
+            }
+            try {
+                audioRecorder.reset();
+                audioRecorder.release();
+            } catch (Exception ignored) {
+                // Ignore release failures during cleanup.
+            }
+            audioRecorder = null;
+        }
+        if (deleteFile && audioFile != null) {
+            try {
+                audioFile.delete();
+            } catch (Exception ignored) {
+                // Ignore delete failures during cleanup.
+            }
+            audioFile = null;
+        }
+    }
+
+    private static byte[] readAllBytes(File file) throws Exception {
+        try (FileInputStream fis = new FileInputStream(file);
+             ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
+            byte[] buffer = new byte[8192];
+            int read;
+            while ((read = fis.read(buffer)) != -1) {
+                bos.write(buffer, 0, read);
+            }
+            return bos.toByteArray();
         }
     }
 }

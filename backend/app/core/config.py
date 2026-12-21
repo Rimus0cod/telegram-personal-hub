@@ -14,3 +14,5 @@ INIT_DATA_MAX_AGE = int(os.getenv("INIT_DATA_MAX_AGE", "86400"))
 # provides an internal Redis URL.
 REDIS_URL = os.getenv("REDIS_URL", "")
 REDIS_TIMEOUT_SECONDS = float(os.getenv("REDIS_TIMEOUT_SECONDS", "0.25"))
+STT_URL = os.getenv("STT_URL", "").strip().rstrip("/")
+STT_TIMEOUT_SECONDS = float(os.getenv("STT_TIMEOUT_SECONDS", "30"))

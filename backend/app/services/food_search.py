@@ -23,7 +23,7 @@ import unicodedata
 from dataclasses import dataclass
 from typing import Any, Iterable
 
-from sqlalchemy import or_
+from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 
 from app.models.models import (
@@ -84,10 +84,69 @@ _TIERS: dict[tuple[str, str], int] = {
     ("machine", "partial"): 18,
     ("alias", "partial"): 24,
     ("transliteration", "partial"): 20,
+    ("canonical", "tokens"): 26,
+    ("translation", "tokens"): 24,
+    ("machine", "tokens"): 15,
+    ("alias", "tokens"): 21,
+    ("transliteration", "tokens"): 17,
 }
 BARCODE_SCORE = 1000
 LANGUAGE_BONUS = 3
 MIN_PARTIAL_LENGTH = 2
+
+_STEM_SUFFIXES = (
+    "ового", "евого", "ного", "ной", "ную", "ным", "ными", "ные", "ая", "яя",
+    "ого", "его", "ому", "ему", "ями", "ами", "ые", "ие", "ов", "ев",
+    "ый", "ий", "ой", "ы", "и", "а", "я", "у", "ю", "е", "о", "s",
+)
+_LATIN_WORD_RE = re.compile(r"\b[a-z]{3,}\b")
+_ALLOWED_LATIN_TOKENS = frozenset({"dha", "epa", "ala", "gla", "cla", "mct"})
+
+
+def _machine_cleanliness_penalty(
+    term_type: str, normalized: str, requested_language: str,
+) -> int:
+    """Slightly demote noisy/untranslated machine RU/UK entries in search ranking."""
+    if term_type != "machine":
+        return 0
+    if (requested_language or "").split("-", 1)[0].lower() not in {"ru", "uk"}:
+        return 0
+    penalty = 0
+    if any(tok not in _ALLOWED_LATIN_TOKENS for tok in _LATIN_WORD_RE.findall(normalized)):
+        penalty += 6
+    if len(normalized) > 65:
+        penalty += 3
+    return penalty
+
+
+def _stem_token(token: str) -> str:
+    """Light Cyrillic/Latin stemmer for forgiving catalog search."""
+    if len(token) < 4 or token.isdigit():
+        return token
+    for suffix in _STEM_SUFFIXES:
+        if len(token) > len(suffix) + 2 and token.endswith(suffix):
+            return token[: -len(suffix)]
+    return token
+
+
+def _score_token_match(
+    term_type: str, normalized: str, stems: list[str],
+    term_language: str, requested_language: str,
+) -> tuple[int, int] | None:
+    if not stems or not all(stem in normalized for stem in stems):
+        return None
+    tier = _TIERS.get((term_type, "tokens"))
+    if tier is None:
+        return None
+    score = tier
+    if term_type != "transliteration" and _language_matches(
+        term_language, requested_language
+    ):
+        score += LANGUAGE_BONUS
+    penalty = _machine_cleanliness_penalty(term_type, normalized, requested_language)
+    if penalty:
+        score = max(1, score - penalty)
+    return score, len(normalized)
 
 
 @dataclass(frozen=True)
@@ -337,6 +396,9 @@ def score_term(
         term_language, requested_language
     ):
         score += LANGUAGE_BONUS
+    penalty = _machine_cleanliness_penalty(term_type, normalized, requested_language)
+    if penalty:
+        score = max(1, score - penalty)
     return score, len(normalized)
 
 
@@ -416,6 +478,50 @@ def search_catalog(
             key = ("community", community_id)
             if key not in best or scored[0] > best[key][0]:
                 best[key] = scored
+
+        # Forgiving token-based search: word-order independent multi-word queries
+        # ("грудка куриная" -> "Куриная грудка") and inflected single words
+        # ("творога" -> "Творог", "помидоры" -> "Помидор").
+        raw_tokens = [tok for tok in variant.split() if len(tok) >= 2]
+        stems = [_stem_token(tok) for tok in raw_tokens]
+        run_token_query = len(stems) >= 2 or (
+            len(stems) == 1 and len(stems[0]) >= 3 and stems[0] != variant
+        )
+        if run_token_query:
+            token_rows = (
+                session.query(
+                    FoodSearchTerm.food_id, FoodSearchTerm.term_type,
+                    FoodSearchTerm.language, FoodSearchTerm.normalized,
+                )
+                .filter(and_(*(FoodSearchTerm.normalized.like(f"%{s}%") for s in stems)))
+                .limit(candidate_limit)
+                .all()
+            )
+            for food_id, term_type, term_language, normalized in token_rows:
+                scored = _score_token_match(
+                    term_type, normalized, stems, term_language, language
+                )
+                if scored is None:
+                    continue
+                key = ("curated", food_id)
+                if key not in best or scored[0] > best[key][0]:
+                    best[key] = scored
+
+            community_token_rows = (
+                session.query(CommunityFood.id, CommunityFood.normalized_name)
+                .filter(and_(*(CommunityFood.normalized_name.like(f"%{s}%") for s in stems)))
+                .limit(candidate_limit)
+                .all()
+            )
+            for community_id, normalized_name in community_token_rows:
+                scored = _score_token_match(
+                    "canonical", normalized_name or "", stems, "und", language
+                )
+                if scored is None:
+                    continue
+                key = ("community", community_id)
+                if key not in best or scored[0] > best[key][0]:
+                    best[key] = scored
 
     if not best:
         return []

@@ -3,7 +3,7 @@ import re
 import hashlib
 import json
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -23,6 +23,12 @@ from app.models.models import (
     User,
 )
 from app.services.food_search import normalize_text, search_catalog as search_foods
+from app.services.off_filter import filter_off_products
+from app.services.voice_nutrition import (
+    MAX_AUDIO_BYTES,
+    parse_nutrition_text,
+    transcribe_audio,
+)
 
 router = APIRouter(prefix="/nutrition", tags=["nutrition"])
 
@@ -514,17 +520,35 @@ def delete_personal_food(personal_food_id: int, db: Session = Depends(get_db), u
 
 
 @router.get("/catalog-search")
-def search_food_catalog(q: str = Query(min_length=2, max_length=80), user: User = Depends(current_user)):
+def search_food_catalog(
+    q: str = Query(min_length=2, max_length=80),
+    language: str = Query("ru", alias="lang", min_length=2, max_length=16),
+    user: User = Depends(current_user),
+):
+    primary_lang = normalize_language_tag(language).split("-", 1)[0]
+    if primary_lang not in {"ru", "uk", "en"}:
+        primary_lang = "ru"
     try:
-        response = httpx.get("https://world.openfoodfacts.org/api/v2/search",
-                             params={"search_terms": q, "page_size": 20,
-                                     "fields": "code,product_name,product_name_ru,brands,nutriments"},
-                             headers={"User-Agent": "TelegramPersonalHub/1.0 (food search)"}, timeout=8.0)
+        response = httpx.get(
+            "https://world.openfoodfacts.org/api/v2/search",
+            params={
+                "search_terms": q,
+                "page_size": 40,
+                "lc": primary_lang,
+                "fields": (
+                    "code,product_name,product_name_ru,product_name_uk,"
+                    "product_name_en,brands,nutriments,countries_tags,lang"
+                ),
+            },
+            headers={"User-Agent": "TelegramPersonalHub/1.0 (food search)"},
+            timeout=8.0,
+        )
         response.raise_for_status()
         data = response.json()
     except (httpx.HTTPError, ValueError):
         raise HTTPException(502, "Open Food Facts search is temporarily unavailable")
-    return [{"source": "openfoodfacts", **product} for product in data.get("products", [])]
+    filtered = filter_off_products(data.get("products", []), language=language, limit=20)
+    return [{"source": "openfoodfacts", **product} for product in filtered]
 
 
 class MealInput(BaseModel):
@@ -709,6 +733,42 @@ def save_recipe(payload: RecipeInput, db: Session = Depends(get_db), user: User 
     db.commit()
     db.refresh(row)
     return {"id": row.id, "name": row.name, "meal_type": row.meal_type, "ingredients": row.ingredients}
+
+
+class ParseTextInput(BaseModel):
+    text: str = Field(min_length=1, max_length=500)
+    lang: str = Field(default="ru", max_length=10)
+
+
+@router.post("/parse-text")
+def parse_text_meal(
+    payload: ParseTextInput,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+):
+    return parse_nutrition_text(db, user, payload.text, payload.lang)
+
+
+@router.post("/voice-parse")
+async def voice_parse_meal(
+    request: Request,
+    lang: str = Query(default="ru", max_length=10),
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+):
+    audio = await request.body()
+    if not audio:
+        raise HTTPException(400, "Empty audio body")
+    if len(audio) > MAX_AUDIO_BYTES:
+        raise HTTPException(413, "Audio too large")
+    transcript = transcribe_audio(
+        audio,
+        request.headers.get("content-type", "audio/webm"),
+        lang=lang,
+    )
+    if not transcript:
+        return {"transcript": "", "meal_type": None, "water_ml": 0, "items": []}
+    return parse_nutrition_text(db, user, transcript, lang)
 
 
 @router.delete("/recipes/{recipe_id}", status_code=204)

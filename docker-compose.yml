@@ -68,6 +68,8 @@ services:
       INIT_DATA_MAX_AGE: ${INIT_DATA_MAX_AGE:-86400}
       REDIS_URL: redis://redis:6379/0
       REDIS_TIMEOUT_SECONDS: ${REDIS_TIMEOUT_SECONDS:-0.25}
+      STT_URL: ${STT_URL:-http://stt:8001}
+      STT_TIMEOUT_SECONDS: ${STT_TIMEOUT_SECONDS:-30}
     depends_on:
       db: {condition: service_healthy}
       redis: {condition: service_healthy}
@@ -103,6 +105,26 @@ services:
     ports: ["${PORT:-8080}:80"]
     depends_on:
       backend: {condition: service_healthy}
+  stt:
+    build: ./stt
+    image: ${COMPOSE_PROJECT_NAME:?COMPOSE_PROJECT_NAME must not be empty}-stt
+    restart: unless-stopped
+    mem_limit: 2g
+    cpus: "4.0"
+    stop_grace_period: 15s
+    logging: *default-logging
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      WHISPER_MODEL: ${WHISPER_MODEL:-small}
+      WHISPER_COMPUTE_TYPE: ${WHISPER_COMPUTE_TYPE:-int8}
+      WHISPER_CPU_THREADS: ${WHISPER_CPU_THREADS:-6}
+    volumes: ["stt_models:/models"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8001/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
   cloudflared:
     image: cloudflare/cloudflared:2026.12.0@sha256:cfe98613e211b393c5dd7dfd7adc4d302a16d87d7601b5f193edf343cc1e0254
     profiles: ["tunnel"]
@@ -116,3 +138,4 @@ services:
     depends_on: [frontend]
 volumes:
   postgres_data:
+  stt_models:

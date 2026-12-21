@@ -426,3 +426,33 @@ def test_reindex_rebuilds_all_terms(search_db):
     assert db.query(FoodSearchTerm).filter_by(
         food_id=ids["potato"].id, term_type="transliteration"
     ).count() > 0
+
+
+def test_search_matches_reordered_words_and_inflections(search_db):
+    _seed(search_db)
+
+    reordered = _search(search_db, "салат картофельный", lang="ru")
+    reordered_names = [item["name"] for item in reordered["items"]]
+    assert "Картофельный салат" in reordered_names
+
+    inflected = _search(search_db, "картофеля", lang="ru")
+    inflected_names = [item["name"] for item in inflected["items"]]
+    assert "Картофель" in inflected_names
+
+    both = _search(search_db, "хлеба картофельного", lang="ru")
+    both_names = [item["name"] for item in both["items"]]
+    assert "Картофельный хлеб" in both_names
+
+
+def test_clean_machine_translation_ranks_above_noisy_latin_or_long():
+    clean_score, _ = score_term("machine", "творог 5", "творог", "ru", "ru")
+    latin_score, _ = score_term("machine", "творог oven baked", "творог", "ru", "ru")
+    long_score, _ = score_term(
+        "machine",
+        "творог обезжиренный с очень длинным техническим описанием из таблицы питательной ценности",
+        "творог",
+        "ru",
+        "ru",
+    )
+    assert clean_score > latin_score
+    assert clean_score > long_score

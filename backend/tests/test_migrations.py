@@ -16,7 +16,7 @@ import pytest
 
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
-HEAD = "0021_food_favorites"
+HEAD = "0022_water_logs"
 LEGACY_REVISION = "0002_add_last_city"
 
 

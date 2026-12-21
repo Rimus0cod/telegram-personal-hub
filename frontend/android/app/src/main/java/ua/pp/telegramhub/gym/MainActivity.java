@@ -25,6 +25,7 @@ import java.util.Locale;
 public class MainActivity extends BridgeActivity {
     private static final int REQ_CAMERA_PERMISSION = 9101;
     private static final int REQ_LOCATION_PERMISSION = 9102;
+    private static final int REQ_AUDIO_PERMISSION = 9103;
 
     private float latestTopDp = 0f;
     private float latestBottomDp = 0f;
@@ -33,6 +34,7 @@ public class MainActivity extends BridgeActivity {
     private float latestImeBottomDp = 0f;
 
     private PermissionRequest pendingCameraRequest = null;
+    private PermissionRequest pendingAudioRequest = null;
     private GeolocationPermissions.Callback pendingGeoCallback = null;
     private String pendingGeoOrigin = null;
 
@@ -79,27 +81,43 @@ public class MainActivity extends BridgeActivity {
                     if (request == null) return;
                     String[] resources = request.getResources();
                     boolean wantsCamera = false;
+                    boolean wantsAudio = false;
                     if (resources != null) {
                         for (String r : resources) {
                             if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(r)) {
                                 wantsCamera = true;
-                                break;
+                            } else if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(r)) {
+                                wantsAudio = true;
                             }
                         }
                     }
-                    if (!wantsCamera) {
+                    if (!wantsCamera && !wantsAudio) {
                         super.onPermissionRequest(request);
                         return;
                     }
-                    if (ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.CAMERA)
+                    if (wantsCamera) {
+                        if (ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.CAMERA)
+                            == PackageManager.PERMISSION_GRANTED) {
+                            runOnUiThread(() -> request.grant(resources));
+                        } else {
+                            pendingCameraRequest = request;
+                            ActivityCompat.requestPermissions(
+                                MainActivity.this,
+                                new String[] { Manifest.permission.CAMERA },
+                                REQ_CAMERA_PERMISSION
+                            );
+                        }
+                        return;
+                    }
+                    if (ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.RECORD_AUDIO)
                         == PackageManager.PERMISSION_GRANTED) {
                         runOnUiThread(() -> request.grant(resources));
                     } else {
-                        pendingCameraRequest = request;
+                        pendingAudioRequest = request;
                         ActivityCompat.requestPermissions(
                             MainActivity.this,
-                            new String[] { Manifest.permission.CAMERA },
-                            REQ_CAMERA_PERMISSION
+                            new String[] { Manifest.permission.RECORD_AUDIO },
+                            REQ_AUDIO_PERMISSION
                         );
                     }
                 }
@@ -166,13 +184,25 @@ public class MainActivity extends BridgeActivity {
         boolean granted = grantResults != null && grantResults.length > 0
             && grantResults[0] == PackageManager.PERMISSION_GRANTED;
         if (requestCode == REQ_CAMERA_PERMISSION && pendingCameraRequest != null) {
-            PermissionRequest req = pendingCameraRequest;
+            final PermissionRequest req = pendingCameraRequest;
             pendingCameraRequest = null;
-            if (granted) {
-                req.grant(req.getResources());
-            } else {
-                req.deny();
-            }
+            runOnUiThread(() -> {
+                if (granted) {
+                    req.grant(req.getResources());
+                } else {
+                    req.deny();
+                }
+            });
+        } else if (requestCode == REQ_AUDIO_PERMISSION && pendingAudioRequest != null) {
+            final PermissionRequest req = pendingAudioRequest;
+            pendingAudioRequest = null;
+            runOnUiThread(() -> {
+                if (granted) {
+                    req.grant(req.getResources());
+                } else {
+                    req.deny();
+                }
+            });
         } else if (requestCode == REQ_LOCATION_PERMISSION && pendingGeoCallback != null) {
             GeolocationPermissions.Callback cb = pendingGeoCallback;
             String origin = pendingGeoOrigin;

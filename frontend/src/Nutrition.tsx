@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ChevronLeft, ChevronRight, Plus, Search, Trash2, Utensils, X, ChefHat, Flame, Bookmark, Camera, Barcode, LoaderCircle, Download, Copy, Settings2 } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Plus, Search, Trash2, Utensils, X, ChefHat, Flame, Bookmark, Camera, Barcode, LoaderCircle, Download, Copy, Settings2, Clock3, Droplets, Minus, Mic, Square } from 'lucide-react';
 import {
   allFoods,
   enrichFood,
@@ -17,21 +17,34 @@ import { parseNutrient } from './nutrient-parse';
 import { scaleFoodNutrition } from './nutrition-serving';
 import PromptDialog from './PromptDialog';
 import { buildCsv } from './csv';
-import { shareFileNative } from './native/nativeUtils';
+import {
+  cancelAudioRecordNative,
+  canUseNativeAudioRecord,
+  shareFileNative,
+  startAudioRecordNative,
+  stopAudioRecordNative,
+} from './native/nativeUtils';
 import {
   DEFAULT_MACRO_PERCENTAGES,
+  calculateAutoNutritionTargets,
   calculateMacroGrams,
   macroCalories,
   validateMacroPercentages,
   validateNutritionTargets,
+  type ActivityLevel,
+  type BiologicalSex,
   type MacroPercentages,
+  type NutritionGoal,
 } from './nutrition-macros';
+import type { RequestOptions } from './api/client';
 import './nutrition.css';
 
 type Food=CatalogFoodItem;
 type Ingredient=Food&{grams:number};
 type Meal={id:number,day:string,meal_type:string,name:string,calories:number,protein:number|null,carbs:number|null,fat:number|null,ingredients:string,serving_grams:number};
 type SavedRecipe={id:number,name:string,meal_type:string,ingredients:Ingredient[]};
+type ParsedItem={query:string;matched:boolean;name:string;meal_type:string;grams:number;calories:number;protein:number|null;carbs:number|null;fat:number|null;kcal_per_100g:number;protein_per_100g:number|null;carbs_per_100g:number|null;fat_per_100g:number|null;source:string;checked:boolean};
+type ParsedResult={transcript:string;meal_type:string|null;water_ml:number;items:ParsedItem[]};
 
 const mealTypes=[['breakfast','Завтрак'],['lunch','Обед'],['dinner','Ужин'],['snack','Перекус']];
 const monday=(d:Date)=>{const x=new Date(d);x.setHours(0,0,0,0);x.setDate(x.getDate()-((x.getDay()+6)%7));return x};
@@ -66,13 +79,38 @@ function parseNutritionText(text:string){
  const find=(patterns:RegExp[])=>{for(const line of lines){if(patterns.some(p=>p.test(line))){const match=line.match(/(\d{1,4}(?:\.\d{1,2})?)/);if(match)return Number(match[1])}}return null};
  return {kcal:find([/ккал|kcal|калор|energy|енерг/]),protein:find([/белк|білк|protein|proteins/]),carbs:find([/углев|вуглев|carbohyd|carb/]),fat:find([/жир|fat|lipid/])};
 }
-export default function Nutrition({request,initData,setNotice,widgetLink,openGoals}:{openGoals?:boolean;request:(path:string,options?:RequestInit)=>Promise<any>,initData:string,setNotice:(v:string)=>void,widgetLink?:{target:string}|null}){
+export default function Nutrition({request,initData,setNotice,widgetLink,openGoals}:{openGoals?:boolean;request:(path:string,options?:RequestOptions)=>Promise<any>,initData:string,setNotice:(v:string)=>void,widgetLink?:{target:string}|null}){
  const qc=useQueryClient(),today=new Date(),[weekOffset,setWeekOffset]=useState(0),[selected,setSelected]=useState(iso(today)),[target,setTarget]=useState(2000),[proteinTarget,setProteinTarget]=useState(120),[carbsTarget,setCarbsTarget]=useState(250),[fatTarget,setFatTarget]=useState(70),[search,setSearch]=useState(''),[remoteSearch,setRemoteSearch]=useState(''),[foodCategory,setFoodCategory]=useState('Все'),[mealType,setMealType]=useState('lunch'),[ingredients,setIngredients]=useState<Ingredient[]>([]),[grams,setGrams]=useState(100),[composer,setComposer]=useState(false),[mealName,setMealName]=useState(''),[customName,setCustomName]=useState(''),[customKcal,setCustomKcal]=useState(''),[portionDraft,setPortionDraft]=useState<Record<number,string>>({}),[recipePortions,setRecipePortions]=useState<Record<number,string>>({}),[copyDayOpen,setCopyDayOpen]=useState(false),[copyDayError,setCopyDayError]=useState('');
  const [macroPercents,setMacroPercents]=useState<MacroPercentages>(DEFAULT_MACRO_PERCENTAGES);
  const [autoMacros,setAutoMacros]=useState(true);
+ const [goalMode,setGoalMode]=useState<'manual'|'auto'>('manual');
+ const [waterTarget,setWaterTarget]=useState(2200);
+ const [bodySex,setBodySex]=useState<BiologicalSex>('male');
+ const [bodyAge,setBodyAge]=useState('25');
+ const [bodyHeight,setBodyHeight]=useState('175');
+ const [bodyWeight,setBodyWeight]=useState('72');
+ const [bodyActivity,setBodyActivity]=useState<ActivityLevel>('moderate');
+ const [bodyGoal,setBodyGoal]=useState<NutritionGoal>('maintain');
   const favorites=useFavorites(!!initData);
   const [addOpen,setAddOpen]=useState(false);
+  const [scannerSheetOpen,setScannerSheetOpen]=useState(false);
+  const [voiceSheetOpen,setVoiceSheetOpen]=useState(false);
+  const [voiceRecording,setVoiceRecording]=useState(false);
+  const [voiceSeconds,setVoiceSeconds]=useState(0);
+  const [voiceBusy,setVoiceBusy]=useState(false);
+  const [voiceError,setVoiceError]=useState('');
+  const [voiceTextInput,setVoiceTextInput]=useState('');
+  const [parsedResult,setParsedResult]=useState<ParsedResult|null>(null);
+  const [parsedMealType,setParsedMealType]=useState('lunch');
+  const [parsedWaterChecked,setParsedWaterChecked]=useState(true);
+  const mediaRecorderRef=useRef<MediaRecorder|null>(null);
+  const mediaStreamRef=useRef<MediaStream|null>(null);
+  const nativeRecordingRef=useRef(false);
+  const voiceChunksRef=useRef<Blob[]>([]);
+  const voiceTimerRef=useRef<number|null>(null);
+  const voiceAbortRef=useRef(false);
   const [foodSource,setFoodSource]=useState<'catalog'|'recent'|'favorites'>('catalog');
+  const [recentFilter,setRecentFilter]=useState<'frequent'|'recent'|'favorites'|'breakfast'|'lunch'|'dinner'|'snack'>('frequent');
  const [foodTypeFilter,setFoodTypeFilter]=useState<'all'|'prepared_meal'|'ingredient'>('all');
  const [quickFood,setQuickFood]=useState<Food|null>(null);
  useEffect(()=>{localStorage.removeItem('calorie-target')},[]);
@@ -86,20 +124,24 @@ export default function Nutrition({request,initData,setNotice,widgetLink,openGoa
   barcodeTools.current.open=true;
   barcodeField.current?.scrollIntoView({block:'center'});
  },[composer]);
- useEffect(()=>{if(!composer){setScannerOpen(false);setRecipeNotice('')}},[composer]);
+ useEffect(()=>{if(!composer&&!scannerSheetOpen){setScannerOpen(false)}if(!composer){setRecipeNotice('')}},[composer,scannerSheetOpen]);
  const videoRef=useRef<HTMLVideoElement>(null),[scannerOpen,setScannerOpen]=useState(false),[barcode,setBarcode]=useState(''),[barcodeBusy,setBarcodeBusy]=useState(false),[barcodeMessage,setBarcodeMessage]=useState(''),[extraFoods,setExtraFoods]=useState<Food[]>([]),[quickGrams,setQuickGrams]=useState(100);
  const [addProductOpen,setAddProductOpen]=useState(false),[productName,setProductName]=useState(''),[productBrand,setProductBrand]=useState(''),[productMacros,setProductMacros]=useState({kcal:'',protein:'',carbs:'',fat:''}),[nutritionPhoto,setNutritionPhoto]=useState<File|null>(null),[frontPhoto,setFrontPhoto]=useState<File|null>(null),[ocrText,setOcrText]=useState(''),[ocrBusy,setOcrBusy]=useState(false),[personalFormOpen,setPersonalFormOpen]=useState(false),[pfError,setPfError]=useState('');
  const start=monday(today);start.setDate(start.getDate()+weekOffset*7);const end=new Date(start);end.setDate(end.getDate()+6);const days=Array.from({length:7},(_,i)=>{const d=new Date(start);d.setDate(d.getDate()+i);return d});
  const data=useQuery({queryKey:['nutrition',iso(start)],queryFn:()=>request(`/nutrition?from=${iso(start)}&to=${iso(end)}`) as Promise<Meal[]>,enabled:!!initData});
  const profile=useQuery({queryKey:['me'],queryFn:()=>request('/auth/me'),enabled:!!initData});
- useEffect(()=>{if(profile.data){setTarget(profile.data.calorie_target||2000);setProteinTarget(profile.data.protein_target||120);setCarbsTarget(profile.data.carbs_target||250);setFatTarget(profile.data.fat_target||70)}},[profile.data]);
- const saveTarget=useMutation({mutationFn:(payload:any)=>request('/auth/preferences',{method:'PATCH',body:JSON.stringify(payload)}),onSuccess:()=>qc.invalidateQueries({queryKey:['me']}),onError:(e:any)=>setNotice(t('Не удалось сохранить цели: {error}',{error:friendlyError(e,t)}))});
+ const waterQuery=useQuery({queryKey:['progress','water'],queryFn:()=>request('/progress/water') as Promise<{day:string;ml:number}[]>,enabled:!!initData,retry:false});
+ const weightsQuery=useQuery({queryKey:['progress','weight'],queryFn:()=>request('/progress/weight') as Promise<{day:string;grams:number}[]>,enabled:!!initData&&goalMode==='auto',retry:false});
+ useEffect(()=>{if(profile.data){setTarget(profile.data.calorie_target||2000);setProteinTarget(profile.data.protein_target||120);setCarbsTarget(profile.data.carbs_target||250);setFatTarget(profile.data.fat_target||70);setWaterTarget(profile.data.water_target_ml||2200)}},[profile.data]);
+ useEffect(()=>{const latest=weightsQuery.data?.[0];if(latest)setBodyWeight(String(Math.round(latest.grams/100)/10))},[weightsQuery.data]);
+ const addWater=useMutation({mutationFn:(delta_ml:number)=>request(`/progress/water/${selected}/add`,{method:'POST',body:JSON.stringify({delta_ml})}) as Promise<{day:string;ml:number}>,onSuccess:(res,delta_ml)=>{qc.setQueryData<{day:string;ml:number}[]>(['progress','water'],old=>{const list=old??[];const rest=list.filter(item=>item.day!==res.day);return [{day:res.day,ml:res.ml},...rest].sort((a,b)=>b.day.localeCompare(a.day))});setNotice(delta_ml>0?t('+{ml} мл воды',{ml:delta_ml}):t('Вода обновлена'))},onError:()=>setNotice(t('Не удалось сохранить воду'))});
+ const saveTarget=useMutation({mutationFn:(payload:any)=>request('/auth/preferences',{method:'PATCH',body:JSON.stringify(payload)}),onSuccess:()=>{qc.invalidateQueries({queryKey:['me']});setNotice(t('Цели сохранены'))},onError:(e:any)=>setNotice(t('Не удалось сохранить цели: {error}',{error:friendlyError(e,t)}))});
  const saved=useQuery({queryKey:['nutrition-recipes'],queryFn:()=>request('/nutrition/recipes') as Promise<SavedRecipe[]>,enabled:!!initData});
  useEffect(()=>{const timer=setTimeout(()=>setRemoteSearch(search.trim()),450);return()=>clearTimeout(timer)},[search]);
-  const catalogSearch=useQuery({queryKey:['food-catalog-search',remoteSearch],queryFn:()=>request(`/nutrition/catalog-search?q=${encodeURIComponent(remoteSearch)}`) as Promise<any[]>,enabled:!!initData&&foodSource==='catalog'&&remoteSearch.length>=2,staleTime:60000,retry:false});
  const { t, language: uiLanguage, formatDate } = useI18n();
  const fmt=(d:Date,options:Intl.DateTimeFormatOptions)=>formatDate(d,options);
  const machineTranslationLabel=t('Автоперевод');
+  const catalogSearch=useQuery({queryKey:['food-catalog-search',remoteSearch,uiLanguage],queryFn:()=>request(`/nutrition/catalog-search?q=${encodeURIComponent(remoteSearch)}&lang=${encodeURIComponent(uiLanguage)}`) as Promise<any[]>,enabled:!!initData&&foodSource==='catalog'&&remoteSearch.length>=2,staleTime:60000,retry:false});
  const catalogItems=useQuery({queryKey:['catalog-items',uiLanguage],queryFn:()=>request(`/nutrition/catalog-items?lang=${encodeURIComponent(uiLanguage)}`) as Promise<{items:any[]}>,enabled:!!initData,staleTime:60000,retry:false});
   const serverSearch=useQuery({queryKey:['catalog-search-db',remoteSearch,uiLanguage],queryFn:()=>request(`/nutrition/catalog/search?q=${encodeURIComponent(remoteSearch)}&lang=${encodeURIComponent(uiLanguage)}&limit=50`) as Promise<{items:any[]}>,enabled:!!initData&&foodSource==='catalog'&&remoteSearch.length>=2,staleTime:30000,retry:false});
  const personalFoodsQuery=useQuery({queryKey:['personal-foods'],queryFn:()=>request('/nutrition/personal-foods') as Promise<any[]>,enabled:!!initData,staleTime:30000,retry:false});
@@ -113,17 +155,30 @@ export default function Nutrition({request,initData,setNotice,widgetLink,openGoa
  const updatePortion=useMutation({mutationFn:({id,serving_grams}:any)=>request(`/nutrition/${id}`,{method:'PATCH',body:JSON.stringify({serving_grams})}),onSuccess:()=>qc.invalidateQueries({queryKey:['nutrition']}),onError:()=>setNotice(t('Не удалось сохранить порцию')),onSettled:(_result,_error,{id,serving_grams})=>setPortionDraft(v=>{if(Number(v[id])!==serving_grams)return v;const next={...v};delete next[id];return next})});
  const copyDay=useMutation({mutationFn:(target_day:string)=>request('/nutrition/copy-day',{method:'POST',body:JSON.stringify({source_day:selected,target_day})}),onSuccess:(result:any)=>{qc.invalidateQueries({queryKey:['nutrition']});setNotice(t('Скопировано блюд: {count}',{count:result.copied}));setCopyDayOpen(false);setCopyDayError('')},onError:(e:any)=>{setCopyDayError(friendlyError(e,t));setNotice(t('Не удалось скопировать день: {error}',{error:friendlyError(e,t)}))}});
   const dayMeals=(data.data||[]).filter(m=>m.day===selected),savedRecipes=saved.data||[];
+  const dayWaterMl=waterQuery.data?.find(w=>w.day===selected)?.ml??0;
   const recentFoods=useMemo(()=>{
+   const counts=new Map<string,number>();
+   const mealSets=new Map<string,Set<string>>();
+   for(const meal of data.data||[]){
+    const key=meal.name.trim().toLocaleLowerCase();
+    if(!key)continue;
+    counts.set(key,(counts.get(key)||0)+1);
+    const set=mealSets.get(key)||new Set<string>();
+    set.add(meal.meal_type);
+    mealSets.set(key,set);
+   }
    const seen=new Set<string>();
-   return [...(data.data||[])].sort((a,b)=>b.id-a.id).flatMap(meal=>{
+   const list=[...(data.data||[])].sort((a,b)=>b.id-a.id).flatMap(meal=>{
     const key=meal.name.trim().toLocaleLowerCase();
     if(!key||seen.has(key))return [];
     seen.add(key);
     const grams=Math.max(1,meal.serving_grams||100),per100=(value:number|null)=>value==null?null:Math.round(value*100/grams*10)/10;
-    return [enrichFood({id:`recent:${meal.id}`,name:meal.name,category:'Недавние',type:'ingredient',kcal:Math.round(meal.calories*100/grams),p:per100(meal.protein),c:per100(meal.carbs),f:per100(meal.fat),source:'recent'})];
-   }).slice(0,12);
+    const food=enrichFood({id:`recent:${meal.id}`,name:meal.name,category:'Недавние',type:'ingredient',kcal:Math.round(meal.calories*100/grams),p:per100(meal.protein),c:per100(meal.carbs),f:per100(meal.fat),source:'recent'});
+    return [{food,count:counts.get(key)||1,lastId:meal.id,mealTypes:[...(mealSets.get(key)||[])]}];
+   });
+   return list;
   },[data.data]);
-  const hasSheet=addOpen||composer||personalFormOpen||copyDayOpen;
+  const hasSheet=addOpen||composer||personalFormOpen||copyDayOpen||scannerSheetOpen||voiceSheetOpen;
   useEffect(()=>{
    if(!widgetLink || hasSheet || !['nutrition','add','favorites'].includes(widgetLink.target))return;
    setWeekOffset(0);
@@ -140,18 +195,28 @@ export default function Nutrition({request,initData,setNotice,widgetLink,openGoa
  const serverSearchActive=remoteSearch.length>=2&&!!serverSearch.data&&!serverSearch.isError&&serverSearch.data.items.length>0;
   const filtered=useMemo(()=>{
    if(foodSource==='favorites')return favorites.items.filter(f=>(foodTypeFilter==='all'||f.type===foodTypeFilter)&&foodSearchMatches(f.name,'',search));
-   const sourceFoods=foodSource==='recent'?combineSearchResults(false,[],[],recentFoods,[],search):combineSearchResults(serverSearchActive,serverFoods,remoteFoods,catalogFoods,personalFoods,search);
-   return sourceFoods.filter(f=>(foodTypeFilter==='all'||f.type===foodTypeFilter)&&(foodSource==='recent'||foodCategory==='Все'||f.category===foodCategory));
-  },[foodSource,favorites.items,recentFoods,search,serverSearchActive,serverFoods,remoteFoods,catalogFoods,personalFoods,foodCategory,foodTypeFilter]);
+   if(foodSource==='recent'){
+    if(recentFilter==='favorites')return favorites.items.filter(f=>(foodTypeFilter==='all'||f.type===foodTypeFilter)&&foodSearchMatches(f.name,'',search));
+    let entries=[...recentFoods];
+    if(recentFilter==='breakfast'||recentFilter==='lunch'||recentFilter==='dinner'||recentFilter==='snack'){
+     entries=entries.filter(item=>item.mealTypes.includes(recentFilter));
+    }
+    if(recentFilter==='frequent')entries.sort((a,b)=>b.count-a.count||b.lastId-a.lastId);
+    else entries.sort((a,b)=>b.lastId-a.lastId);
+    return combineSearchResults(false,[],[],entries.map(item=>item.food),[],search).filter(f=>foodTypeFilter==='all'||f.type===foodTypeFilter);
+   }
+   const sourceFoods=combineSearchResults(serverSearchActive,serverFoods,remoteFoods,catalogFoods,personalFoods,search);
+   return sourceFoods.filter(f=>(foodTypeFilter==='all'||f.type===foodTypeFilter)&&(foodCategory==='Все'||f.category===foodCategory));
+  },[foodSource,recentFilter,favorites.items,recentFoods,search,serverSearchActive,serverFoods,remoteFoods,catalogFoods,personalFoods,foodCategory,foodTypeFilter]);
   const macroLabel=(value:number|null)=>value==null?t('н/д'):String(value);
  const sumKnown=(values:(number|null)[])=>values.some(v=>v==null)?null:values.reduce<number>((s,v)=>s+(v as number),0);
  const recipe={calories:ingredients.reduce((s,f)=>s+f.kcal*f.grams/100,0),protein:sumKnown(ingredients.map(f=>f.p==null?null:f.p*f.grams/100)),carbs:sumKnown(ingredients.map(f=>f.c==null?null:f.c*f.grams/100)),fat:sumKnown(ingredients.map(f=>f.f==null?null:f.f*f.grams/100))};
  function chooseFood(food:Food){setIngredients(x=>[...x,{...food,grams:Math.max(1,grams)}]);setSearch('')}
- async function lookupBarcode(code=barcode){const normalized=extractProductCode(code);if(!normalized){setBarcodeMessage(t('Не удалось извлечь код товара из QR. Введите цифры со штрихкода вручную.'));return}setBarcode(normalized);setBarcodeBusy(true);setBarcodeMessage(t('Код {code}: ищем в общем каталоге и Open Food Facts…',{code:normalized}));try{const result=await request(`/nutrition/catalog/${encodeURIComponent(normalized)}`);if(!result.found){setBarcodeMessage(result.weighted?t('Весовой код {code}: товар не найден. Артикул весового товара — {prefix}. Добавьте его по фото упаковки.',{code:normalized,prefix:result.barcode_prefix}):t('Код {code} не найден. Укажите название и КБЖУ — сохранится в «Мои продукты».',{code:normalized}));setProductName('');setProductBrand('');setProductMacros({kcal:'',protein:'',carbs:'',fat:''});setComposer(false);setScannerOpen(false);setPfError('');setPersonalFormOpen(true);return}const food=macroProduct(result.product,result.source==='community'?'Каталог пользователей':result.source==='catalog'?'Каталог':'Open Food Facts');if(!food){setBarcodeMessage(t('Товар найден, но в карточке нет КБЖУ. Укажите их — сохранится в «Мои продукты».'));setProductName(result.product?.product_name||'');setProductBrand('');setProductMacros({kcal:'',protein:'',carbs:'',fat:''});setComposer(false);setScannerOpen(false);setPfError('');setPersonalFormOpen(true);return}setExtraFoods(x=>[food,...x.filter(item=>item.name!==food.name)]);setQuickFood(food);setAddOpen(true);setComposer(false);setNotice(t('Найдено: {name}',{name:food.name}))}catch(e:any){setBarcodeMessage(friendlyError(e,t))}finally{setBarcodeBusy(false)}}
+ async function lookupBarcode(code=barcode){const normalized=extractProductCode(code);if(!normalized){setBarcodeMessage(t('Не удалось извлечь код товара из QR. Введите цифры со штрихкода вручную.'));return}setBarcode(normalized);setBarcodeBusy(true);setBarcodeMessage(t('Код {code}: ищем в общем каталоге и Open Food Facts…',{code:normalized}));try{const result=await request(`/nutrition/catalog/${encodeURIComponent(normalized)}`);if(!result.found){setBarcodeMessage(result.weighted?t('Весовой код {code}: товар не найден. Артикул весового товара — {prefix}. Добавьте его по фото упаковки.',{code:normalized,prefix:result.barcode_prefix}):t('Код {code} не найден. Укажите название и КБЖУ — сохранится в «Мои продукты».',{code:normalized}));setProductName('');setProductBrand('');setProductMacros({kcal:'',protein:'',carbs:'',fat:''});setComposer(false);setScannerSheetOpen(false);setScannerOpen(false);setPfError('');setPersonalFormOpen(true);return}const food=macroProduct(result.product,result.source==='community'?'Каталог пользователей':result.source==='catalog'?'Каталог':'Open Food Facts');if(!food){setBarcodeMessage(t('Товар найден, но в карточке нет КБЖУ. Укажите их — сохранится в «Мои продукты».'));setProductName(result.product?.product_name||'');setProductBrand('');setProductMacros({kcal:'',protein:'',carbs:'',fat:''});setComposer(false);setScannerSheetOpen(false);setScannerOpen(false);setPfError('');setPersonalFormOpen(true);return}setExtraFoods(x=>[food,...x.filter(item=>item.name!==food.name)]);setQuickFood(food);setScannerSheetOpen(false);setScannerOpen(false);setAddOpen(true);setComposer(false);setNotice(t('Найдено: {name}',{name:food.name}))}catch(e:any){setBarcodeMessage(friendlyError(e,t))}finally{setBarcodeBusy(false)}}
  async function runOcr(file:File|null){if(!file)return;setOcrBusy(true);setBarcodeMessage(t('Распознаём таблицу КБЖУ…'));try{const text=await recognizeNutritionLabel(file);setOcrText(text);const values=parseNutritionText(text);setProductMacros(v=>({kcal:values.kcal==null?v.kcal:String(values.kcal),protein:values.protein==null?v.protein:String(values.protein),carbs:values.carbs==null?v.carbs:String(values.carbs),fat:values.fat==null?v.fat:String(values.fat)}));setBarcodeMessage(t('Распознали текст. Сверьте каждое значение с этикеткой перед сохранением.'))}catch(e:any){setBarcodeMessage(e.message?friendlyError(e,t):t('OCR не сработал; заполните значения вручную.'))}finally{setOcrBusy(false)}}
  async function saveCommunityFood(){const vals=Object.fromEntries(Object.entries(productMacros).map(([k,v])=>[k,Number(v)]));if(!barcode||!productName.trim()||Object.values(vals).some(v=>!Number.isFinite(v)||v<0)){setBarcodeMessage(t('Укажите штрихкод, название и корректные КБЖУ на 100 г.'));return}setBarcodeBusy(true);try{const result=await request('/nutrition/catalog',{method:'POST',body:JSON.stringify({barcode,name:productName.trim(),brand:productBrand.trim(),...vals})});const food=macroProduct(result.product,'Общий каталог');if(food){setExtraFoods(x=>[food,...x.filter(item=>item.name!==food.name)]);setQuickFood(food);setAddOpen(true);setComposer(false);qc.invalidateQueries({queryKey:['catalog-items']})}setNotice(t('Продукт сохранён в каталог'))}catch(e:any){setBarcodeMessage(friendlyError(e,t))}finally{setBarcodeBusy(false)}}
  useEffect(()=>{if(!scannerOpen)return;let stopped=false,stream:MediaStream|undefined,raf=0;const start=async()=>{try{const Detector=(window as any).BarcodeDetector;if(!Detector){setBarcodeMessage(t('Камера этого устройства не распознаёт штрихкоды. Введите код вручную ниже.'));return}stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'}},audio:false});if(stopped){stream.getTracks().forEach(t=>t.stop());return}const video=videoRef.current;if(!video)return;video.srcObject=stream;await video.play();const detector=new Detector({formats:['ean_13','ean_8','upc_a','upc_e','qr_code']});const scan=async()=>{if(stopped)return;try{const codes=await detector.detect(video);if(codes.length){const found=codes[0].rawValue;setBarcode(found);setScannerOpen(false);lookupBarcode(found);return}}catch{}raf=requestAnimationFrame(scan)};scan()}catch{setBarcodeMessage(t('Не удалось открыть камеру. Разрешите доступ или введите штрихкод вручную.'))}};start();return()=>{stopped=true;cancelAnimationFrame(raf);stream?.getTracks().forEach(t=>t.stop())}},[scannerOpen]);
- useEffect(()=>{if(!addOpen&&!composer&&!personalFormOpen)return;const handleKey=(event:KeyboardEvent)=>{if(event.key==='Escape'){setPersonalFormOpen(false);setAddOpen(false);setComposer(false);setScannerOpen(false);setQuickFood(null)}};window.addEventListener('keydown',handleKey);return()=>window.removeEventListener('keydown',handleKey)},[addOpen,composer,personalFormOpen]);
+ useEffect(()=>{if(!addOpen&&!composer&&!personalFormOpen&&!scannerSheetOpen&&!voiceSheetOpen)return;const handleKey=(event:KeyboardEvent)=>{if(event.key==='Escape'){setPersonalFormOpen(false);setAddOpen(false);setComposer(false);setScannerSheetOpen(false);setScannerOpen(false);closeVoiceSheet();setQuickFood(null)}};window.addEventListener('keydown',handleKey);return()=>window.removeEventListener('keydown',handleKey)},[addOpen,composer,personalFormOpen,scannerSheetOpen,voiceSheetOpen]);
  function saveRecipeToDay(){if(!mealName.trim()||!ingredients.length){setRecipeNotice(t('Добавьте название и ингредиенты блюда'));return}add.mutate({day:selected,meal_type:mealType,name:mealName.trim(),calories:Math.round(recipe.calories),protein:recipe.protein==null?null:+recipe.protein.toFixed(1),carbs:recipe.carbs==null?null:+recipe.carbs.toFixed(1),fat:recipe.fat==null?null:+recipe.fat.toFixed(1),ingredients:ingredients.map(i=>`${i.name} — ${i.grams} г`).join(', '),serving_grams:ingredients.reduce((s,i)=>s+i.grams,0)})}
  function saveRecipe(){if(!mealName.trim()||!ingredients.length){setRecipeNotice(t('Добавьте название и ингредиенты блюда'));return}saveSavedRecipe.mutate({name:mealName.trim(),meal_type:mealType,ingredients:ingredients.map(({name,category,kcal,p,c,f,grams})=>({name,category,kcal,p,c,f,grams}))})}
  function quickAdd(food:Food,grams=quickGrams){const scaled=scaleFoodNutrition(food,grams);add.mutate({day:selected,meal_type:mealType,name:food.name,calories:scaled.calories,protein:scaled.protein,carbs:scaled.carbs,fat:scaled.fat,ingredients:`${grams} г`,serving_grams:grams})}
@@ -207,7 +272,195 @@ export default function Nutrition({request,initData,setNotice,widgetLink,openGoa
   setSelected(iso(next));
   setWeekOffset(v=>v+delta);
  }
- function persistTargets(){if(targetError){setNotice(t(targetError.key,formatIssueParams(uiLanguage,targetError.params)));return}saveTarget.mutate({calorie_target:target,protein_target:proteinTarget,carbs_target:carbsTarget,fat_target:fatTarget})}
+ function applyParsedPayload(data:any){
+  const transcript=String(data?.transcript||'').trim();
+  const topMeal=data?.meal_type&&mealTypes.some(([v])=>v===data.meal_type)?String(data.meal_type):mealType;
+  const items:ParsedItem[]=Array.isArray(data?.items)?data.items.map((item:any)=>{
+   const itemMeal=item?.meal_type&&mealTypes.some(([v])=>v===item.meal_type)?String(item.meal_type):topMeal;
+   return {...item,meal_type:itemMeal,checked:Boolean(item.matched)};
+  }):[];
+  const waterMl=Number(data?.water_ml||0);
+  if(!transcript&&!items.length&&waterMl<=0){setVoiceError(t('Ничего не распознано. Попробуйте сказать чётче.'));return}
+  setParsedResult({transcript,meal_type:data?.meal_type||null,water_ml:waterMl,items});
+  setParsedMealType(topMeal);
+  setParsedWaterChecked(waterMl>0);
+  setVoiceError('');
+ }
+ function stopMediaTracks(){
+  if(voiceTimerRef.current!==null){window.clearInterval(voiceTimerRef.current);voiceTimerRef.current=null}
+  mediaStreamRef.current?.getTracks().forEach(track=>track.stop());
+  mediaStreamRef.current=null;
+  mediaRecorderRef.current=null;
+  setVoiceRecording(false);
+ }
+ async function uploadVoiceBlob(blob:Blob){
+  if(!blob.size){setVoiceError(t('Ничего не распознано. Попробуйте сказать чётче.'));return}
+  setVoiceBusy(true);setVoiceError('');
+  try{
+   const data=await request(`/nutrition/voice-parse?lang=${encodeURIComponent(uiLanguage)}`,{
+    method:'POST',
+    headers:{'Content-Type':blob.type||'audio/webm'},
+    body:blob,
+    timeoutMs:45_000,
+   });
+   applyParsedPayload(data);
+  }catch(e:any){
+   setVoiceError(friendlyError(e,t)||t('Не удалось разобрать фразу. Попробуйте ещё раз.'));
+  }finally{setVoiceBusy(false)}
+ }
+ function closeVoiceSheet(){
+  voiceAbortRef.current=true;
+  if(nativeRecordingRef.current){
+   nativeRecordingRef.current=false;
+   void cancelAudioRecordNative().catch(()=>undefined);
+  }
+  if(mediaRecorderRef.current&&mediaRecorderRef.current.state!=='inactive'){try{mediaRecorderRef.current.stop()}catch{}}
+  stopMediaTracks();
+  setVoiceSheetOpen(false);
+  setVoiceBusy(false);
+  setVoiceError('');
+  setVoiceSeconds(0);
+ }
+ async function parseTypedVoiceText(){
+  const text=voiceTextInput.trim();
+  if(!text)return;
+  setVoiceBusy(true);setVoiceError('');
+  try{
+   const data=await request('/nutrition/parse-text',{method:'POST',body:JSON.stringify({text,lang:uiLanguage})});
+   applyParsedPayload(data);
+  }catch(e:any){
+   setVoiceError(friendlyError(e,t)||t('Не удалось разобрать фразу. Попробуйте ещё раз.'));
+  }finally{setVoiceBusy(false)}
+ }
+ async function finishNativeRecording(){
+  if(!nativeRecordingRef.current)return;
+  nativeRecordingRef.current=false;
+  stopMediaTracks();
+  if(voiceAbortRef.current){void cancelAudioRecordNative().catch(()=>undefined);return}
+  setVoiceBusy(true);setVoiceError('');
+  try{
+   const blob=await stopAudioRecordNative();
+   await uploadVoiceBlob(blob);
+  }catch(e:any){
+   const code=e?.message?` (${e.message})`:'';
+   setVoiceError(`${t('Не удалось получить доступ к микрофону.')}${code}`);
+   setVoiceBusy(false);
+  }
+ }
+ async function startVoiceRecording(){
+  setVoiceError('');setParsedResult(null);voiceAbortRef.current=false;
+  if(canUseNativeAudioRecord()){
+   try{
+    await startAudioRecordNative();
+    if(voiceAbortRef.current){void cancelAudioRecordNative().catch(()=>undefined);return}
+    nativeRecordingRef.current=true;
+    setVoiceRecording(true);setVoiceSeconds(0);
+    const started=Date.now();
+    voiceTimerRef.current=window.setInterval(()=>{
+     const elapsed=Math.floor((Date.now()-started)/1000);
+     setVoiceSeconds(elapsed);
+     if(elapsed>=25&&nativeRecordingRef.current){void finishNativeRecording()}
+    },250);
+   }catch(e:any){
+    nativeRecordingRef.current=false;
+    stopMediaTracks();
+    const detail=e?.message?` (${e.message})`:'';
+    setVoiceError(`${t('Не удалось получить доступ к микрофону.')}${detail}`);
+   }
+   return;
+  }
+  if(typeof navigator==='undefined'||!navigator.mediaDevices?.getUserMedia||typeof MediaRecorder==='undefined'){
+   setVoiceError(t('Запись не поддерживается на этом устройстве. Используйте текст ниже.'));return;
+  }
+  try{
+   let stream:MediaStream;
+   try{
+    stream=await navigator.mediaDevices.getUserMedia({audio:true});
+   }catch(firstErr:any){
+    const name=firstErr?.name||'';
+    if(name==='NotFoundError'||name==='OverconstrainedError'){
+     stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
+    }else{
+     throw firstErr;
+    }
+   }
+   mediaStreamRef.current=stream;
+   const preferred=['audio/webm;codecs=opus','audio/webm','audio/mp4'].find(type=>{try{return MediaRecorder.isTypeSupported(type)}catch{return false}});
+   let recorder:MediaRecorder;
+   try{
+    recorder=preferred?new MediaRecorder(stream,{mimeType:preferred}):new MediaRecorder(stream);
+   }catch{
+    recorder=new MediaRecorder(stream);
+   }
+   mediaRecorderRef.current=recorder;
+   voiceChunksRef.current=[];
+   recorder.ondataavailable=(event:BlobEvent)=>{if(event.data&&event.data.size>0)voiceChunksRef.current.push(event.data)};
+   recorder.onstop=async()=>{
+    const blob=new Blob(voiceChunksRef.current,{type:recorder.mimeType||'audio/webm'});
+    stopMediaTracks();
+    if(voiceAbortRef.current)return;
+    await uploadVoiceBlob(blob);
+   };
+   recorder.start();
+   setVoiceRecording(true);setVoiceSeconds(0);
+   const started=Date.now();
+   voiceTimerRef.current=window.setInterval(()=>{
+    const elapsed=Math.floor((Date.now()-started)/1000);
+    setVoiceSeconds(elapsed);
+    if(elapsed>=25&&mediaRecorderRef.current?.state==='recording'){mediaRecorderRef.current.stop()}
+   },250);
+  }catch(e:any){
+   stopMediaTracks();
+   const detail=e?.name?` (${e.name})`:'';
+   setVoiceError(`${t('Не удалось получить доступ к микрофону.')}${detail}`);
+  }
+ }
+ function stopVoiceRecording(){
+  if(nativeRecordingRef.current){void finishNativeRecording();return}
+  if(mediaRecorderRef.current&&mediaRecorderRef.current.state==='recording'){mediaRecorderRef.current.stop()}
+ }
+ async function confirmParsedItems(){
+  if(!parsedResult)return;
+  const chosen=parsedResult.items.filter(item=>item.checked&&item.matched&&Number.isInteger(item.grams)&&item.grams>=1&&item.grams<=10000);
+  const waterMl=Math.round(Number(parsedResult.water_ml));
+  const saveWater=parsedWaterChecked&&Number.isInteger(waterMl)&&waterMl>=1&&waterMl<=5000;
+  if(!chosen.length&&!saveWater){setVoiceError(t('Выберите хотя бы один продукт или воду.'));return}
+  setVoiceBusy(true);setVoiceError('');
+  try{
+   for(const item of chosen){
+    const ratio=item.grams/100;
+    const itemMeal=mealTypes.some(([v])=>v===item.meal_type)?item.meal_type:parsedMealType;
+    await request('/nutrition',{method:'POST',body:JSON.stringify({
+     day:selected,
+     meal_type:itemMeal,
+     name:item.name,
+     calories:Math.round(item.kcal_per_100g*ratio),
+     protein:item.protein_per_100g==null?null:+(item.protein_per_100g*ratio).toFixed(1),
+     carbs:item.carbs_per_100g==null?null:+(item.carbs_per_100g*ratio).toFixed(1),
+     fat:item.fat_per_100g==null?null:+(item.fat_per_100g*ratio).toFixed(1),
+     ingredients:`${item.grams} г`,
+     serving_grams:item.grams,
+    })});
+   }
+   if(saveWater){
+    const res=await request(`/progress/water/${selected}/add`,{method:'POST',body:JSON.stringify({delta_ml:waterMl})}) as {day:string;ml:number};
+    qc.setQueryData<{day:string;ml:number}[]>(['progress','water'],old=>{const list=old??[];const rest=list.filter(w=>w.day!==res.day);return [{day:res.day,ml:res.ml},...rest].sort((a,b)=>b.day.localeCompare(a.day))});
+   }
+   await qc.invalidateQueries({queryKey:['nutrition']});
+   const summary=chosen.length&&saveWater
+    ?t('В дневник добавлено: {count} · +{ml} мл воды',{count:chosen.length,ml:waterMl})
+    :chosen.length
+     ?t('В дневник добавлено: {count}',{count:chosen.length})
+     :t('Добавлена вода: +{ml} мл',{ml:waterMl});
+   setParsedResult(null);setVoiceTextInput('');closeVoiceSheet();setNotice(summary);
+  }catch(e:any){
+   setVoiceError(friendlyError(e,t)||t('Не удалось разобрать фразу. Попробуйте ещё раз.'));
+  }finally{setVoiceBusy(false)}
+ }
+ useEffect(()=>()=>{voiceAbortRef.current=true;stopMediaTracks()},[]);
+ function persistTargets(){if(targetError){setNotice(t(targetError.key,formatIssueParams(uiLanguage,targetError.params)));return}const validWater=Number.isInteger(waterTarget)&&waterTarget>=500&&waterTarget<=10000?waterTarget:undefined;saveTarget.mutate({calorie_target:target,protein_target:proteinTarget,carbs_target:carbsTarget,fat_target:fatTarget,...(validWater!==undefined?{water_target_ml:validWater}:{})})}
+ const autoCalculated=useMemo(()=>calculateAutoNutritionTargets({sex:bodySex,age:Number(bodyAge),heightCm:Number(bodyHeight),weightKg:Number(bodyWeight.replace(',','.')),activity:bodyActivity,goal:bodyGoal}),[bodySex,bodyAge,bodyHeight,bodyWeight,bodyActivity,bodyGoal]);
+ function applyAutoTargets(){if(!autoCalculated)return;setTarget(autoCalculated.calories);setProteinTarget(autoCalculated.protein);setCarbsTarget(autoCalculated.carbs);setFatTarget(autoCalculated.fat);setAutoMacros(false);const validWater=Number.isInteger(waterTarget)&&waterTarget>=500&&waterTarget<=10000?waterTarget:undefined;saveTarget.mutate({calorie_target:autoCalculated.calories,protein_target:autoCalculated.protein,carbs_target:autoCalculated.carbs,fat_target:autoCalculated.fat,...(validWater!==undefined?{water_target_ml:validWater}:{})});setGoalMode('manual')}
  return <section className="nutrition">
   <div className="nutrition-top">
    <div className="week-nav">
@@ -227,15 +480,58 @@ export default function Nutrition({request,initData,setNotice,widgetLink,openGoa
    {([totals.protein,totals.carbs,totals.fat].some(total=>total.incomplete))&&<small className="macro-incomplete">{t('Часть данных о БЖУ неизвестна')}</small>}
   </div>
 
-  <button className="primary-button add-food-button" onClick={()=>{setQuickFood(null);setAddOpen(true)}}><Plus size={18}/>{t('Добавить еду')}</button>
+  <div className="quick-add-grid" role="group" aria-label={t('Быстро добавить')}>
+   <button type="button" className="quick-add-tile primary" onClick={()=>{setQuickFood(null);setFoodSource('catalog');setAddOpen(true)}}><Search size={18}/><span>{t('Поиск')}</span></button>
+   <button type="button" className="quick-add-tile" onClick={()=>{setParsedResult(null);setVoiceError('');setVoiceSeconds(0);setVoiceSheetOpen(true)}}><Mic size={18}/><span>{t('Голос')}</span></button>
+   <button type="button" className="quick-add-tile" onClick={()=>{setBarcodeMessage('');setScannerSheetOpen(true)}}><Barcode size={18}/><span>{t('Сканер')}</span></button>
+   <button type="button" className="quick-add-tile" onClick={()=>{setQuickFood(null);setFoodSource('recent');setRecentFilter('frequent');setAddOpen(true)}}><Clock3 size={18}/><span>{t('Недавние')}</span></button>
+   <button type="button" className="quick-add-tile" onClick={()=>{setProductName('');setProductBrand('');setProductMacros({kcal:'',protein:'',carbs:'',fat:''});setBarcode('');setBarcodeMessage('');setPfError('');setPersonalFormOpen(true)}}><Plus size={18}/><span>{t('Своё')}</span></button>
+   <button type="button" className="quick-add-tile" onClick={()=>setComposer(true)}><ChefHat size={18}/><span>{t('Рецепт')}</span></button>
+  </div>
+
+  {initData&&<div className="water-card">
+   <div className="water-head">
+    <b><Droplets size={16}/>{t('Вода')}</b>
+    <span>{(dayWaterMl/1000).toFixed(1)} / {(waterTarget/1000).toFixed(1)} {t('л')}</span>
+   </div>
+   <i className="water-progress"><i style={{transform:`scaleX(${Math.min(1,dayWaterMl/Math.max(1,waterTarget))})`}}/></i>
+   <div className="water-actions">
+    {[200,250,500].map(ml=><button type="button" key={ml} disabled={addWater.isPending} onClick={()=>addWater.mutate(ml)}>+{ml} {t('мл')}</button>)}
+    {dayWaterMl>0&&<button type="button" className="water-undo" disabled={addWater.isPending} onClick={()=>addWater.mutate(-200)} aria-label={t('Убрать 200 мл')}><Minus size={14}/>200</button>}
+   </div>
+  </div>}
 
   {data.data&&<FoodWeek meals={data.data} dates={days.map(d=>({key:iso(d),label:fmt(d,{weekday:'short'})}))} selected={selected} select={setSelected} target={target}/>}
   {!addOpen&&favorites.error}
   <details className="settings-panel" open={openGoals}>
    <summary><Settings2 size={16}/>{t('Цели и БЖУ')}<span>{target} {t('ккал')}</span></summary>
    <div className="settings-body">
-    <div className="goal-inputs"><label><input type="number" min="500" max="10000" value={target} aria-label={t('Цель ккал')} onChange={e=>updateCalorieTarget(Number(e.target.value))} onBlur={persistTargets}/>{t('ккал')}</label><label><input type="number" min="0" max="1000" value={proteinTarget} aria-label={t('Цель Б')} onChange={e=>updateMacroTarget(setProteinTarget,Number(e.target.value))} onBlur={persistTargets}/>{t('Б')}</label><label><input type="number" min="0" max="1500" value={carbsTarget} aria-label={t('Цель У')} onChange={e=>updateMacroTarget(setCarbsTarget,Number(e.target.value))} onBlur={persistTargets}/>{t('У')}</label><label><input type="number" min="0" max="500" value={fatTarget} aria-label={t('Цель Ж')} onChange={e=>updateMacroTarget(setFatTarget,Number(e.target.value))} onBlur={persistTargets}/>{t('Ж')}</label></div>
-    <div className="macro-calculator"><label className="macro-auto"><input type="checkbox" checked={autoMacros} onChange={e=>toggleAutoMacros(e.target.checked)}/> {t('Автоматически по процентам')}</label><div className="macro-percents"><label>{t('Б')} <input type="number" min="0" max="100" value={macroPercents.protein} aria-label={t('Процент белков')} onChange={e=>updateMacroPercent('protein',Number(e.target.value))}/>%</label><label>{t('У')} <input type="number" min="0" max="100" value={macroPercents.carbs} aria-label={t('Процент углеводов')} onChange={e=>updateMacroPercent('carbs',Number(e.target.value))}/>%</label><label>{t('Ж')} <input type="number" min="0" max="100" value={macroPercents.fat} aria-label={t('Процент жиров')} onChange={e=>updateMacroPercent('fat',Number(e.target.value))}/>%</label></div><small>{t('4/4/9 ккал на грамм · ориентир, не медицинская норма')}</small><div className={`macro-total ${Math.abs(macroCaloriesTotal-target)>25?'warning':''}`}>{t('Из БЖУ:')} <b>{Math.round(macroCaloriesTotal)} {t('ккал')}</b></div>{(validationIssue)&&<div className="error">{t(validationIssue.key,formatIssueParams(uiLanguage,validationIssue.params))}</div>}</div>
+    <div className="segmented" role="group" aria-label={t('Режим расчёта целей')}>
+     <button type="button" className={goalMode==='manual'?'active':''} onClick={()=>setGoalMode('manual')}>{t('Вручную')}</button>
+     <button type="button" className={goalMode==='auto'?'active':''} onClick={()=>setGoalMode('auto')}>{t('Авто')}</button>
+    </div>
+    {goalMode==='manual'?<>
+     <div className="goal-inputs"><label><input type="number" min="500" max="10000" value={target} aria-label={t('Цель ккал')} onChange={e=>updateCalorieTarget(Number(e.target.value))} onBlur={persistTargets}/>{t('ккал')}</label><label><input type="number" min="0" max="1000" value={proteinTarget} aria-label={t('Цель Б')} onChange={e=>updateMacroTarget(setProteinTarget,Number(e.target.value))} onBlur={persistTargets}/>{t('Б')}</label><label><input type="number" min="0" max="1500" value={carbsTarget} aria-label={t('Цель У')} onChange={e=>updateMacroTarget(setCarbsTarget,Number(e.target.value))} onBlur={persistTargets}/>{t('У')}</label><label><input type="number" min="0" max="500" value={fatTarget} aria-label={t('Цель Ж')} onChange={e=>updateMacroTarget(setFatTarget,Number(e.target.value))} onBlur={persistTargets}/>{t('Ж')}</label></div>
+     <div className="macro-calculator"><label className="macro-auto"><input type="checkbox" checked={autoMacros} onChange={e=>toggleAutoMacros(e.target.checked)}/> {t('Автоматически по процентам')}</label><div className="macro-percents"><label>{t('Б')} <input type="number" min="0" max="100" value={macroPercents.protein} aria-label={t('Процент белков')} onChange={e=>updateMacroPercent('protein',Number(e.target.value))}/>%</label><label>{t('У')} <input type="number" min="0" max="100" value={macroPercents.carbs} aria-label={t('Процент углеводов')} onChange={e=>updateMacroPercent('carbs',Number(e.target.value))}/>%</label><label>{t('Ж')} <input type="number" min="0" max="100" value={macroPercents.fat} aria-label={t('Процент жиров')} onChange={e=>updateMacroPercent('fat',Number(e.target.value))}/>%</label></div><small>{t('4/4/9 ккал на грамм · ориентир, не медицинская норма')}</small><div className={`macro-total ${Math.abs(macroCaloriesTotal-target)>25?'warning':''}`}>{t('Из БЖУ:')} <b>{Math.round(macroCaloriesTotal)} {t('ккал')}</b></div>{(validationIssue)&&<div className="error">{t(validationIssue.key,formatIssueParams(uiLanguage,validationIssue.params))}</div>}</div>
+    </>:<div className="auto-goals-form">
+     <div className="segmented" role="group" aria-label={t('Пол')}>
+      <button type="button" className={bodySex==='male'?'active':''} onClick={()=>setBodySex('male')}>{t('Мужской')}</button>
+      <button type="button" className={bodySex==='female'?'active':''} onClick={()=>setBodySex('female')}>{t('Женский')}</button>
+     </div>
+     <div className="auto-goals-grid">
+      <label>{t('Возраст')}<input type="number" min="14" max="100" value={bodyAge} onChange={e=>setBodyAge(e.target.value)}/></label>
+      <label>{t('Рост, см')}<input type="number" min="120" max="240" value={bodyHeight} onChange={e=>setBodyHeight(e.target.value)}/></label>
+      <label>{t('Вес, кг')}<input type="number" min="30" max="250" step="0.1" value={bodyWeight} onChange={e=>setBodyWeight(e.target.value)}/></label>
+     </div>
+     <div className="auto-goals-selects">
+      <label>{t('Активность')}<select value={bodyActivity} onChange={e=>setBodyActivity(e.target.value as ActivityLevel)}><option value="sedentary">{t('Минимальная')}</option><option value="light">{t('Лёгкая')}</option><option value="moderate">{t('Средняя')}</option><option value="active">{t('Высокая')}</option></select></label>
+      <label>{t('Цель')}<select value={bodyGoal} onChange={e=>setBodyGoal(e.target.value as NutritionGoal)}><option value="lose">{t('Похудение')}</option><option value="recomp">{t('Рекомпозиция')}</option><option value="maintain">{t('Поддержание')}</option><option value="gain">{t('Набор')}</option></select></label>
+     </div>
+     {autoCalculated?<div className="auto-goals-preview"><span>{autoCalculated.calories} {t('ккал')}</span><span>{t('Б')} {autoCalculated.protein}</span><span>{t('У')} {autoCalculated.carbs}</span><span>{t('Ж')} {autoCalculated.fat}</span></div>:<small className="error">{t('Укажите корректные возраст, рост и вес.')}</small>}
+     <small>{t('Формула Миффлина — Сан-Жеора · ориентир, не медицинская норма')}</small>
+     <button type="button" className="primary-button compact" disabled={!autoCalculated||saveTarget.isPending} onClick={applyAutoTargets}>{t('Применить цели')}</button>
+    </div>}
+    <label className="water-goal-row"><span>{t('Цель воды, мл')}</span><input type="number" min="500" max="10000" step="100" value={waterTarget} onChange={e=>setWaterTarget(Number(e.target.value))} onBlur={persistTargets}/></label>
    </div>
   </details>
 
@@ -246,7 +542,69 @@ export default function Nutrition({request,initData,setNotice,widgetLink,openGoa
   {data.isLoading&&<p className="nutrition-empty">{t('Загружаем дневник…')}</p>}{data.isError&&<p className="error">{t('Не удалось загрузить питание: {error}',{error:friendlyError(data.error,t)})}</p>}
   {dayMeals.length>0?<div className="meal-groups">{mealTypes.map(([type,label])=>{const meals=dayMeals.filter(m=>m.meal_type===type);if(!meals.length)return null;return <div className="meal-group" key={type}><h3>{t(label)}<span>{meals.reduce((s,m)=>s+m.calories,0)} {t('ккал')}</span><button className="icon" onClick={()=>{setMealType(type);setQuickFood(null);setAddOpen(true)}} aria-label={t('Добавить в {meal}',{meal:t(label)})}><Plus size={15}/></button></h3>{meals.map(m=><article className="meal-entry" key={m.id}><div><div className="meal-heading"><b>{m.name}</b>{favorites.star(mealFood(m),m.serving_grams)}</div><small className="meal-macros">{t('Б')} {m.protein==null?t('н/д'):Math.round(m.protein)} · {t('У')} {m.carbs==null?t('н/д'):Math.round(m.carbs)} · {t('Ж')} {m.fat==null?t('н/д'):Math.round(m.fat)} {t('г')}</small>{m.ingredients&&<small className="meal-ingredients">{localizeIngredientUnits(m.ingredients,uiLanguage)}</small>}</div><span className="meal-kcal">{m.calories} {t('ккал')}</span><label className="meal-portion"><input type="number" aria-label={t('Вес порции')+' · '+m.name} min="1" max="10000" value={portionDraft[m.id]??m.serving_grams} onChange={e=>setPortionDraft(v=>({...v,[m.id]:e.target.value}))} onBlur={e=>{const n=Number(e.target.value);if(Number.isInteger(n)&&n>0&&n<=10000&&n!==m.serving_grams)updatePortion.mutate({id:m.id,serving_grams:n});else setPortionDraft(v=>{const next={...v};delete next[m.id];return next})}}/><small>{t('г')}</small></label><button className="icon" onClick={()=>remove.mutate(m.id)} aria-label={t('Удалить')}><Trash2 size={14}/></button></article>)}</div>})}</div>:!data.isLoading&&<div className="nutrition-empty"><Utensils size={22}/><b>{t('День пока пустой')}</b><span>{t('Добавьте готовое блюдо или продукт.')}</span></div>}
 
-  {addOpen&&<div className="sheet-backdrop" onClick={()=>{setAddOpen(false);setQuickFood(null)}}><section className="sheet food-sheet" role="dialog" aria-modal="true" aria-label={t('Добавить еду')} onClick={e=>e.stopPropagation()}><div className="sheet-head"><div><b>{t('Добавить еду')}</b><small>{t(mealTypes.find(([v])=>v===mealType)?.[1]||'Перекус')}</small></div><button className="icon" onClick={()=>{setAddOpen(false);setQuickFood(null)}} aria-label={t('Закрыть')}><X size={19}/></button></div><div className="sheet-body"><label className="nutrition-search"><Search size={17}/><input value={search} onChange={e=>setSearch(e.target.value)} placeholder={t('Найти блюдо или продукт')} autoFocus={foodSource==='catalog'}/>{search&&<button type="button" onClick={()=>setSearch('')} aria-label={t('Очистить поиск')}><X size={15}/></button>}</label><div className="food-source-tabs" role="group" aria-label={t('Источник еды')}><button type="button" className={foodSource==='catalog'?'active':''} aria-pressed={foodSource==='catalog'} onClick={()=>{setQuickFood(null);setFoodSource('catalog');setFoodCategory('Все')}}>{t('Каталог')}</button><button type="button" className={foodSource==='recent'?'active':''} aria-pressed={foodSource==='recent'} disabled={!recentFoods.length} onClick={()=>{setQuickFood(null);setFoodSource('recent');setFoodCategory('Все')}}>{t('Недавние')} {recentFoods.length>0&&<small>{recentFoods.length}</small>}</button><button type="button" className={foodSource==='favorites'?'active':''} aria-pressed={foodSource==='favorites'} onClick={()=>{setQuickFood(null);setFoodSource('favorites');setFoodTypeFilter('all');setSearch('')}}>{t('Избранное')}</button></div>{favorites.error}<div className="segmented food-type-filter">{[['all','Все'],['prepared_meal','Блюда'],['ingredient','Продукты']].map(([value,label])=><button key={value} className={foodTypeFilter===value?'active':''} onClick={()=>{setFoodTypeFilter(value as typeof foodTypeFilter);setFoodCategory('Все')}}>{t(label)}</button>)}</div><div className="meal-type-chips">{mealTypes.map(([value,label])=><button key={value} className={mealType===value?'active':''} onClick={()=>setMealType(value)}>{t(label)}</button>)}</div>{foodSource==='catalog'&&<div className="food-categories">{foodCategories.map(category=><button key={category} className={foodCategory===category?'active':''} onClick={()=>setFoodCategory(category)}>{localizeCategory(category,uiLanguage)}</button>)}</div>}<div className="food-results">{filtered.slice(0,foodSource==='favorites'?filtered.length:40).map(f=><button key={f.id} className={quickFood?.id===f.id?'selected':''} onClick={()=>{setQuickFood(f);setQuickGrams(f.source==='favorite'?f.servingSize:100)}}><span><b>{f.name}{f.translationStatus==='machine'&&<em className="machine-translation-badge">{machineTranslationLabel}</em>}</b><small><em>{t(f.type==='prepared_meal'?'Блюдо':'Продукт')}</em> · {f.kcal} {t('ккал')} · {t('Б')} {macroLabel(f.p)} · {t('У')} {macroLabel(f.c)} · {t('Ж')} {macroLabel(f.f)} {t('г')} / 100 {t('г')}</small></span><Plus size={16}/></button>)}{!filtered.length&&<p>{foodSource==='favorites'&&!favorites.items.length?(favorites.loading?t('Загрузка…'):t('Нажмите на звезду в дневнике или при выборе продукта')):t('Ничего не найдено. Попробуйте другое название.')}</p>}</div></div>{quickFood&&<div className="food-preview"><div><div className="meal-heading">{favorites.star(quickFood,quickGrams)}<b>{quickFood.name}{quickFood.translationStatus==='machine'&&<em className="machine-translation-badge">{machineTranslationLabel}</em>}</b></div><small>{t(quickFood.type==='prepared_meal'?'Готовое блюдо':'Продукт')} · {quickFood.kcal} {t('ккал')} / 100 {t('г')}</small></div><label><input type="number" min="1" value={quickGrams} onChange={e=>setQuickGrams(Number(e.target.value))} aria-label={t('Вес порции')}/> {t('г')}</label>{quickFood.servings&&quickFood.servings.length>0&&<div className="serving-chips">{quickFood.servings.slice(0,4).map((s:any)=><button type="button" key={`${s.unit}-${s.grams}`} className={Math.round(Number(s.grams)||100)===Math.round(quickGrams)?'active':''} onClick={()=>setQuickGrams(Math.max(1,Math.round(Number(s.grams)||100)))}>{s.description||`${s.amount} ${s.unit}`}</button>)}</div>}<div className="preview-macros"><span>{scaleFoodNutrition(quickFood,quickGrams).calories} {t('ккал')}</span><span>{t('Б')} {macroLabel(scaleFoodNutrition(quickFood,quickGrams).protein)}</span><span>{t('У')} {macroLabel(scaleFoodNutrition(quickFood,quickGrams).carbs)}</span><span>{t('Ж')} {macroLabel(scaleFoodNutrition(quickFood,quickGrams).fat)}</span></div><button className="primary-button" onClick={()=>confirmQuickFood(quickFood,quickGrams)} disabled={add.isPending||!Number.isInteger(quickGrams)||quickGrams<1||quickGrams>10000}>{add.isPending?t('Добавляем…'):t('Добавить')}</button></div>}{!quickFood&&<div className="sheet-actions"><button className="secondary-button" onClick={()=>{setAddOpen(false);setComposer(true)}}><ChefHat size={16}/>{t('Собрать блюдо')}</button><button className="secondary-button" onClick={()=>{setAddOpen(false);showBarcodeOnOpen.current=true;setBarcodeMessage('');setComposer(true)}}><Barcode size={16}/>{t('По штрихкоду')}</button><button className="secondary-button" onClick={()=>{setAddOpen(false);setProductName('');setProductBrand('');setProductMacros({kcal:'',protein:'',carbs:'',fat:''});setBarcode('');setBarcodeMessage('');setPfError('');setPersonalFormOpen(true)}}><Plus size={16}/>{t('Свой продукт')}</button></div>}</section></div>}
+  {addOpen&&<div className="sheet-backdrop" onClick={()=>{setAddOpen(false);setQuickFood(null)}}><section className="sheet food-sheet" role="dialog" aria-modal="true" aria-label={t('Добавить еду')} onClick={e=>e.stopPropagation()}><div className="sheet-head"><div><b>{t('Добавить еду')}</b><small>{t(mealTypes.find(([v])=>v===mealType)?.[1]||'Перекус')}</small></div><button className="icon" onClick={()=>{setAddOpen(false);setQuickFood(null)}} aria-label={t('Закрыть')}><X size={19}/></button></div><div className="sheet-body"><label className="nutrition-search"><Search size={17}/><input value={search} onChange={e=>setSearch(e.target.value)} placeholder={t('Найти блюдо или продукт')} autoFocus={foodSource==='catalog'}/>{search&&<button type="button" onClick={()=>setSearch('')} aria-label={t('Очистить поиск')}><X size={15}/></button>}</label><div className="food-source-tabs" role="group" aria-label={t('Источник еды')}><button type="button" className={foodSource==='catalog'?'active':''} aria-pressed={foodSource==='catalog'} onClick={()=>{setQuickFood(null);setFoodSource('catalog');setFoodCategory('Все')}}>{t('Каталог')}</button><button type="button" className={foodSource==='recent'?'active':''} aria-pressed={foodSource==='recent'} disabled={!recentFoods.length} onClick={()=>{setQuickFood(null);setFoodSource('recent');setFoodCategory('Все')}}>{t('Недавние')} {recentFoods.length>0&&<small>{recentFoods.length}</small>}</button><button type="button" className={foodSource==='favorites'?'active':''} aria-pressed={foodSource==='favorites'} onClick={()=>{setQuickFood(null);setFoodSource('favorites');setFoodTypeFilter('all');setSearch('')}}>{t('Избранное')}</button></div>{favorites.error}<div className="segmented food-type-filter">{[['all','Все'],['prepared_meal','Блюда'],['ingredient','Продукты']].map(([value,label])=><button key={value} className={foodTypeFilter===value?'active':''} onClick={()=>{setFoodTypeFilter(value as typeof foodTypeFilter);setFoodCategory('Все')}}>{t(label)}</button>)}</div>{foodSource==='recent'?<div className="meal-type-chips">{([['frequent','Часто'],['favorites','Избранное'],['recent','Недавние'],['breakfast','Завтрак'],['lunch','Обед'],['dinner','Ужин'],['snack','Перекус']] as const).map(([value,label])=><button key={value} type="button" className={recentFilter===value?'active':''} onClick={()=>setRecentFilter(value)}>{t(label)}</button>)}</div>:<div className="meal-type-chips">{mealTypes.map(([value,label])=><button key={value} className={mealType===value?'active':''} onClick={()=>setMealType(value)}>{t(label)}</button>)}</div>}{foodSource==='catalog'&&<div className="food-categories">{foodCategories.map(category=><button key={category} className={foodCategory===category?'active':''} onClick={()=>setFoodCategory(category)}>{localizeCategory(category,uiLanguage)}</button>)}</div>}<div className="food-results">{filtered.slice(0,foodSource==='favorites'?filtered.length:40).map(f=><button key={f.id} className={quickFood?.id===f.id?'selected':''} onClick={()=>{setQuickFood(f);setQuickGrams(f.source==='favorite'?f.servingSize:100)}}><span><b>{f.name}{f.translationStatus==='machine'&&<em className="machine-translation-badge">{machineTranslationLabel}</em>}</b><small><em>{t(f.type==='prepared_meal'?'Блюдо':'Продукт')}</em> · {f.kcal} {t('ккал')} · {t('Б')} {macroLabel(f.p)} · {t('У')} {macroLabel(f.c)} · {t('Ж')} {macroLabel(f.f)} {t('г')} / 100 {t('г')}</small></span><Plus size={16}/></button>)}{!filtered.length&&<p>{foodSource==='favorites'&&!favorites.items.length?(favorites.loading?t('Загрузка…'):t('Нажмите на звезду в дневнике или при выборе продукта')):t('Ничего не найдено. Попробуйте другое название.')}</p>}</div></div>{quickFood&&<div className="food-preview"><div><div className="meal-heading">{favorites.star(quickFood,quickGrams)}<b>{quickFood.name}{quickFood.translationStatus==='machine'&&<em className="machine-translation-badge">{machineTranslationLabel}</em>}</b></div><small>{t(quickFood.type==='prepared_meal'?'Готовое блюдо':'Продукт')} · {quickFood.kcal} {t('ккал')} / 100 {t('г')}</small></div><label><input type="number" min="1" value={quickGrams} onChange={e=>setQuickGrams(Number(e.target.value))} aria-label={t('Вес порции')}/> {t('г')}</label>{quickFood.servings&&quickFood.servings.length>0&&<div className="serving-chips">{quickFood.servings.slice(0,4).map((s:any)=><button type="button" key={`${s.unit}-${s.grams}`} className={Math.round(Number(s.grams)||100)===Math.round(quickGrams)?'active':''} onClick={()=>setQuickGrams(Math.max(1,Math.round(Number(s.grams)||100)))}>{s.description||`${s.amount} ${s.unit}`}</button>)}</div>}<div className="preview-macros"><span>{scaleFoodNutrition(quickFood,quickGrams).calories} {t('ккал')}</span><span>{t('Б')} {macroLabel(scaleFoodNutrition(quickFood,quickGrams).protein)}</span><span>{t('У')} {macroLabel(scaleFoodNutrition(quickFood,quickGrams).carbs)}</span><span>{t('Ж')} {macroLabel(scaleFoodNutrition(quickFood,quickGrams).fat)}</span></div><button className="primary-button" onClick={()=>confirmQuickFood(quickFood,quickGrams)} disabled={add.isPending||!Number.isInteger(quickGrams)||quickGrams<1||quickGrams>10000}>{add.isPending?t('Добавляем…'):t('Добавить')}</button></div>}{!quickFood&&<div className="sheet-actions"><button className="secondary-button" onClick={()=>{setAddOpen(false);setComposer(true)}}><ChefHat size={16}/>{t('Собрать блюдо')}</button><button className="secondary-button" onClick={()=>{setAddOpen(false);showBarcodeOnOpen.current=true;setBarcodeMessage('');setComposer(true)}}><Barcode size={16}/>{t('По штрихкоду')}</button><button className="secondary-button" onClick={()=>{setAddOpen(false);setProductName('');setProductBrand('');setProductMacros({kcal:'',protein:'',carbs:'',fat:''});setBarcode('');setBarcodeMessage('');setPfError('');setPersonalFormOpen(true)}}><Plus size={16}/>{t('Свой продукт')}</button></div>}</section></div>}
+
+  {voiceSheetOpen&&<div className="sheet-backdrop" onClick={closeVoiceSheet}>
+   <section className="sheet voice-sheet" role="dialog" aria-modal="true" aria-label={t('Голосовой ввод')} onClick={e=>e.stopPropagation()}>
+    <div className="sheet-head"><div><b>{t('Голосовой ввод')}</b><small>{t('Голос или текст · локально на сервере')}</small></div><button className="icon" onClick={closeVoiceSheet} aria-label={t('Закрыть')}><X size={19}/></button></div>
+    <div className="sheet-body voice-sheet-body">
+     {!parsedResult?<>
+      <button type="button" className={`primary-button voice-record-btn ${voiceRecording?'recording':''}`} disabled={voiceBusy} onClick={()=>voiceRecording?stopVoiceRecording():void startVoiceRecording()}>
+       {voiceBusy?<LoaderCircle className="spin" size={18}/>:voiceRecording?<Square size={16}/>:<Mic size={18}/>}
+       <span>{voiceBusy?t('Распознаём речь…'):voiceRecording?`${t('Остановить')} · ${t('Идёт запись… {sec} с',{sec:voiceSeconds})}`:t('Начать запись')}</span>
+      </button>
+      <div className="scanner-manual">
+       <label className="field">{t('Или напишите, что съели')}<div className="scanner-input-row"><input maxLength={500} value={voiceTextInput} onChange={e=>setVoiceTextInput(e.target.value)} placeholder={t('Например, 200 г творога и банан')} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();void parseTypedVoiceText()}}}/><button type="button" className="secondary-button compact" disabled={voiceBusy||!voiceTextInput.trim()} onClick={()=>void parseTypedVoiceText()}>{t('Разобрать')}</button></div></label>
+      </div>
+      <small className="voice-hints">{t('Примеры: «На завтрак съел двести граммов творога, банан и выпил стакан воды», «На обед 150 г курицы, на ужин банан».')}</small>
+     </>:<div className="voice-confirm">
+      {parsedResult.transcript&&<div className="voice-transcript">{parsedResult.transcript}</div>}
+      {(()=>{
+       const activeMeals=new Set(parsedResult.items.length?parsedResult.items.map(it=>it.meal_type):[parsedMealType]);
+       return <div className="meal-type-chips">{mealTypes.map(([value,label])=><button key={value} type="button" className={activeMeals.has(value)?'active':''} onClick={()=>{setParsedMealType(value);setParsedResult(prev=>prev?{...prev,items:prev.items.map(it=>({...it,meal_type:value}))}:prev)}}>{t(label)}</button>)}</div>;
+      })()}
+      {parsedResult.water_ml>0&&<div className="voice-item voice-water-row">
+       <input type="checkbox" checked={parsedWaterChecked} onChange={e=>setParsedWaterChecked(e.target.checked)} aria-label={t('Вода')}/>
+       <Droplets size={16} className="voice-water-icon"/>
+       <div><b>{t('Вода')}</b></div>
+       <label className="meal-portion"><input type="number" min="50" max="5000" step="50" aria-label={t('Вода, мл')} value={parsedResult.water_ml} onChange={e=>{const next=Number(e.target.value);setParsedResult(prev=>prev?{...prev,water_ml:Number.isFinite(next)?next:0}:prev)}}/><small>{t('мл')}</small></label>
+      </div>}
+      {parsedResult.items.map((item,idx)=>{const ratio=Math.max(1,item.grams)/100;return <div key={`${item.query}-${idx}`} className={`voice-item ${item.matched?'':'unmatched'}`}>
+       <input type="checkbox" checked={item.checked} disabled={!item.matched} onChange={e=>setParsedResult(prev=>prev?{...prev,items:prev.items.map((it,i)=>i===idx?{...it,checked:e.target.checked}:it)}:prev)}/>
+       <div>
+        <b>{item.name}</b>
+        {item.matched?<small>{Math.round(item.kcal_per_100g*ratio)} {t('ккал')} · {t('Б')} {item.protein_per_100g==null?t('н/д'):Math.round(item.protein_per_100g*ratio)} · {t('У')} {item.carbs_per_100g==null?t('н/д'):Math.round(item.carbs_per_100g*ratio)} · {t('Ж')} {item.fat_per_100g==null?t('н/д'):Math.round(item.fat_per_100g*ratio)} · {item.source==='personal'?t('личное'):item.source==='recent'?t('из недавних'):t('из каталога')}</small>:<small>{t('Не найдено в каталоге')}</small>}
+        {item.matched&&<div className="voice-item-meta">
+         <select className="voice-meal-select" aria-label={t('Приём пищи')} value={item.meal_type} onChange={e=>setParsedResult(prev=>prev?{...prev,items:prev.items.map((it,i)=>i===idx?{...it,meal_type:e.target.value}:it)}:prev)}>
+          {mealTypes.map(([value,label])=><option key={value} value={value}>{t(label)}</option>)}
+         </select>
+        </div>}
+       </div>
+       {item.matched&&<label className="meal-portion"><input type="number" min="1" max="10000" value={item.grams} onChange={e=>setParsedResult(prev=>prev?{...prev,items:prev.items.map((it,i)=>i===idx?{...it,grams:Number(e.target.value)}:it)}:prev)}/><small>{t('г')}</small></label>}
+      </div>})}
+      <div className="voice-confirm-actions">
+       <button type="button" className="secondary-button" disabled={voiceBusy} onClick={()=>{setParsedResult(null);setVoiceError('')}}>{t('Заново')}</button>
+       <button type="button" className="primary-button" disabled={voiceBusy} onClick={()=>void confirmParsedItems()}>{voiceBusy?<LoaderCircle className="spin" size={16}/>:null}{t('Добавить в дневник')}</button>
+      </div>
+     </div>}
+     {voiceError&&<p className="error" role="alert">{voiceError}</p>}
+    </div>
+   </section>
+  </div>}
+
+  {scannerSheetOpen&&<div className="sheet-backdrop" onClick={()=>{setScannerSheetOpen(false);setScannerOpen(false)}}>
+   <section className="sheet scanner-sheet" role="dialog" aria-modal="true" aria-label={t('Сканер штрихкодов')} onClick={e=>e.stopPropagation()}>
+    <div className="sheet-head"><div><b>{t('Сканер штрихкодов')}</b><small>{t('EAN / UPC · Open Food Facts и общий каталог')}</small></div><button className="icon" onClick={()=>{setScannerSheetOpen(false);setScannerOpen(false)}} aria-label={t('Закрыть')}><X size={19}/></button></div>
+    <div className="sheet-body scanner-sheet-body">
+     <button type="button" className="primary-button scanner-launch" onClick={()=>{setScannerOpen(v=>!v);setBarcodeMessage('')}}><Camera size={18}/>{scannerOpen?t('Закрыть камеру'):t('Сканировать')}</button>
+     {scannerOpen&&<video ref={videoRef} className="barcode-video" playsInline muted/>}
+     <div className="scanner-manual">
+      <label className="field">{t('Или введите код вручную')}<div className="scanner-input-row"><input inputMode="numeric" value={barcode} onChange={e=>setBarcode(e.target.value)} placeholder="EAN / UPC"/><button type="button" className="secondary-button compact" onClick={()=>lookupBarcode()} disabled={barcodeBusy||!barcode.trim()}>{barcodeBusy?<LoaderCircle className="spin" size={16}/>:<Search size={16}/>}{t('Найти')}</button></div></label>
+     </div>
+     {barcodeMessage&&<small className="barcode-message" role="status">{barcodeMessage}</small>}
+    </div>
+   </section>
+  </div>}
 
   {composer&&<div className="sheet-backdrop" onClick={()=>{setComposer(false);setScannerOpen(false)}}><section className="sheet recipe-sheet" role="dialog" aria-modal="true" aria-label={t('Собрать блюдо')} onClick={e=>e.stopPropagation()}><div className="sheet-head"><div><b>{t('Собрать блюдо')}</b><small>{t('Свой рецепт')}</small></div><button className="icon" onClick={()=>{setComposer(false);setScannerOpen(false)}} aria-label={t('Закрыть')}><X size={19}/></button></div><div className="sheet-body"><label className="field">{t('Название')}<input value={mealName} onChange={e=>setMealName(e.target.value)} placeholder={t('Например, паста с курицей')}/></label><label className="field">{t('Приём пищи')}<select value={mealType} onChange={e=>setMealType(e.target.value)}>{mealTypes.map(([v,l])=><option value={v} key={v}>{t(l)}</option>)}</select></label><div className="ingredient-search"><input value={search} onChange={e=>setSearch(e.target.value)} placeholder={t('Найти ингредиент')}/><input type="number" min="1" value={grams} onChange={e=>setGrams(Number(e.target.value))} aria-label={t('Вес в граммах')}/><span>{t('г')}</span></div><div className="ingredient-options">{(search?filtered:catalogFoods).slice(0,10).map(f=><button key={f.id} onClick={()=>chooseFood(f)}><Plus size={14}/>{f.name}<small>{f.kcal} {t('ккал')}</small></button>)}<div className="custom-food"><input value={customName} onChange={e=>setCustomName(e.target.value)} placeholder={t('Свой продукт')}/><input type="number" min="0" value={customKcal} onChange={e=>setCustomKcal(e.target.value)} placeholder={t('ккал')}/><button disabled={!customName||!customKcal} onClick={()=>{chooseFood(enrichFood({name:customName,category:'Своё',kcal:Number(customKcal),p:0,c:0,f:0}));setCustomName('');setCustomKcal('')}} aria-label={t('Добавить свой продукт')}><Plus size={15}/></button></div></div><div className="selected-ingredients">{ingredients.map((i,index)=><div key={`${i.name}-${index}`}><span>{i.name}</span><label><input type="number" min="1" value={i.grams} onChange={e=>setIngredients(v=>v.map((item,n)=>n===index?{...item,grams:Number(e.target.value)}:item))}/> {t('г')}</label><b>{Math.round(i.kcal*i.grams/100)} {t('ккал')}</b><button onClick={()=>setIngredients(v=>v.filter((_,n)=>n!==index))} aria-label={t('Убрать')}><X size={14}/></button></div>)}{!ingredients.length&&<small>{t('Выберите продукты и укажите вес.')}</small>}</div><details ref={barcodeTools} className="advanced-tools" onToggle={e=>{if(!e.currentTarget.open)setScannerOpen(false)}}><summary><Camera size={15}/>{t('Штрихкод и фото')}</summary><div className="ocr-tools"><label className="photo-field"><Camera size={16}/>{t('Фото таблицы КБЖУ')}<input type="file" accept="image/*" capture="environment" onChange={e=>{const file=e.target.files?.[0]||null;setNutritionPhoto(file);if(file)runOcr(file)}}/></label>{nutritionPhoto&&<small>{ocrBusy?t('Распознаём фото…'):nutritionPhoto.name}</small>}{ocrText&&<details><summary>{t('Распознанный текст')}</summary><pre>{ocrText}</pre></details>}<label className="photo-field"><Camera size={16}/>{t('Фото упаковки')}<input type="file" accept="image/*" capture="environment" onChange={e=>setFrontPhoto(e.target.files?.[0]||null)}/></label>{frontPhoto&&<small>{frontPhoto.name}</small>}</div><div className="barcode-tools"><div><Barcode size={17}/><input ref={barcodeField} inputMode="numeric" value={barcode} onChange={e=>setBarcode(e.target.value)} placeholder={t('Штрихкод товара')}/><button onClick={()=>lookupBarcode()} disabled={barcodeBusy}>{barcodeBusy?<LoaderCircle className="spin" size={16}/>:<Search size={16}/>}{t('Найти')}</button></div><button className="camera-button" onClick={()=>{setScannerOpen(v=>!v);setBarcodeMessage('')}}><Camera size={16}/>{scannerOpen?t('Закрыть камеру'):t('Сканировать камерой')}</button>{scannerOpen&&<video ref={videoRef} className="barcode-video" playsInline muted/>}{barcodeMessage&&<small className="barcode-message">{barcodeMessage}</small>}{addProductOpen&&<div className="community-product-form"><b>{t('Добавить продукт в каталог')}</b><label>{t('Название')}<input value={productName} onChange={e=>setProductName(e.target.value)} placeholder={t('Например, молоко 2,5%')}/></label><label>{t('Бренд')}<input value={productBrand} onChange={e=>setProductBrand(e.target.value)} placeholder={t('Производитель')}/></label><div className="community-macros">{([['kcal','Ккал'],['protein','Белки'],['carbs','Углеводы'],['fat','Жиры']] as const).map(([key,label])=><label key={key}>{t(label)}<input type="number" min="0" max="1000" step="0.1" value={productMacros[key]} onChange={e=>setProductMacros(v=>({...v,[key]:e.target.value}))}/></label>)}</div><button onClick={saveCommunityFood} disabled={barcodeBusy||ocrBusy||!productName.trim()||!productMacros.kcal}><Plus size={15}/>{t('Сохранить продукт')}</button><button className="camera-button" onClick={()=>setAddProductOpen(false)}>{t('Закрыть')}</button></div>}</div></details></div><div className="recipe-total"><div><b>{Math.round(recipe.calories)} {t('ккал')}</b><small>{t('Б')} {recipe.protein==null?t('н/д'):recipe.protein.toFixed(1)} · {t('У')} {recipe.carbs==null?t('н/д'):recipe.carbs.toFixed(1)} · {t('Ж')} {recipe.fat==null?t('н/д'):recipe.fat.toFixed(1)} {t('г')}</small></div>{recipeNotice&&<small role="status">{recipeNotice}</small>}<div className="recipe-buttons"><button onClick={saveRecipe} disabled={saveSavedRecipe.isPending}><Bookmark size={15}/>{saveSavedRecipe.isPending?t('Сохраняем…'):t('В рецепты')}</button><button onClick={saveRecipeToDay} disabled={add.isPending}>{add.isPending?t('Добавляем…'):t('В дневник')}</button></div></div></section></div>}
 

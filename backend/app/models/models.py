@@ -17,6 +17,7 @@ class User(Base):
     protein_target: Mapped[int] = mapped_column(Integer, default=120, server_default=text("120"))
     carbs_target: Mapped[int] = mapped_column(Integer, default=250, server_default=text("250"))
     fat_target: Mapped[int] = mapped_column(Integer, default=70, server_default=text("70"))
+    water_target_ml: Mapped[int] = mapped_column(Integer, default=2200, server_default=text("2200"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     notes: Mapped[list["Note"]] = relationship(cascade="all, delete-orphan")
     tasks: Mapped[list["Task"]] = relationship(cascade="all, delete-orphan")
@@ -59,6 +60,18 @@ class BodyWeight(Base):
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
     day: Mapped[str] = mapped_column(String(10))
     grams: Mapped[int] = mapped_column(Integer)
+
+
+class WaterLog(Base):
+    __tablename__ = "water_logs"
+    __table_args__ = (
+        Index("uq_water_logs_user_day", "user_id", "day", unique=True),
+        CheckConstraint("ml BETWEEN 0 AND 20000", name="ck_water_logs_ml"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    day: Mapped[str] = mapped_column(String(10))
+    ml: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
 
 
 class DailyJournal(Base):

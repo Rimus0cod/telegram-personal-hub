@@ -27,3 +27,13 @@ it('keeps a known zero distinct from a missing step total',async()=>{
   fireEvent.click(await screen.findByText('0'));
   expect(await screen.findByText('Нет данных')).toBeInTheDocument();
 });
+
+it('shows the actual step count even above the daily goal without persisting it',async()=>{
+  bridge.today.mockResolvedValueOnce({state:'on',count:900});
+  const before=JSON.stringify(localStorage);
+  render(<I18nProvider initial="ru"><HealthSteps owner={7} day="2026-12-21" goal={800}/></I18nProvider>);
+  await screen.findByText('900');
+  const bar=screen.getByRole('progressbar',{name:'Шаги'}) as HTMLProgressElement;
+  expect([bar.value,bar.max]).toEqual([800,800]);
+  expect(JSON.stringify(localStorage)).toEqual(before);
+});

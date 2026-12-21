@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { ChevronRight, Flame, Scale, Trophy, Plus, Pencil } from 'lucide-react';
+import { ChevronRight, Droplets, Flame, Scale, Trophy, Plus, Pencil } from 'lucide-react';
 import { useI18n } from './i18n-provider';
 import { foodWidget, localDay } from './native/homeWidgets';
 import { request } from './api/client';
 
 type Weight = {day:string;grams:number};
+type Water = {day:string;ml:number};
 type Training = {sessions:{finished:string;seconds:number|null}[];records:{name:string;kg:number}[]};
 
 export function useLocalDay(){
@@ -39,6 +40,7 @@ export function TodayFood({day,profile,profileError,onOpen}:{
     <Retry retry={()=>{void client.invalidateQueries({queryKey:['me']});void client.invalidateQueries({queryKey:['nutrition']})}}/>:
     <small>{t('Загрузка…')}</small>}</section>;
   const ratio=Math.min(1,data.calories/data.goal);
+  const balance=Math.round(data.goal-data.calories);
   return <button className="hub-panel day-food" onClick={onOpen}>
     <div className="hub-row"><b><Flame size={18}/>{t('Питание')}</b><ChevronRight size={18}/></div>
     <div className="day-energy">
@@ -49,6 +51,9 @@ export function TodayFood({day,profile,profileError,onOpen}:{
       </svg>
       <div><strong>{num(Math.round(data.calories))}</strong>
         <span>{t('из {target} ккал',{target:num(data.goal)})}</span>
+        <small>{balance===0?t('Цель достигнута'):balance>0
+          ?t('Осталось {n} ккал',{n:num(balance)})
+          :t('Сверх цели {n} ккал',{n:num(-balance)})}</small>
       </div>
     </div>
     <div className="day-macros">
@@ -109,16 +114,26 @@ function shift(key:string,days:number){
 
 export function Progress({day}:{day:string}){
   const {t,formatDate,formatNumber:num}=useI18n();
+  const [period,setPeriod]=useState<7|14|31>(31);
   const weights=useWeights();
+  const water=useQuery({queryKey:['progress','water'],retry:false,queryFn:({signal})=>request<Water[]>('/progress/water',{signal})});
+  const me=useQuery({queryKey:['me'],retry:false,queryFn:({signal})=>request<{water_target_ml?:number}>('/auth/me',{signal})});
   const training=useQuery({queryKey:['workouts','sessions','history','progress',day],retry:false,
     queryFn:({signal})=>request<Training>('/progress/training',{signal})});
-  const start=shift(day,-27);
-  const days=Array.from({length:28},(_,i)=>shift(start,i));
+  const start=shift(day,-(period-1));
+  const days=Array.from({length:period},(_,i)=>shift(start,i));
   const sessions=training.data?.sessions.filter(s=>days.includes(localDay(new Date(s.finished))))??[];
-  const weeks=Array.from({length:4},(_,i)=>{
-    const dates=days.slice(i*7,i*7+7);
-    return sessions.filter(s=>dates.includes(localDay(new Date(s.finished)))).length;
-  });
+  const buckets=period===7
+    ?days.map(d=>({key:d,count:sessions.filter(s=>localDay(new Date(s.finished))===d).length,label:formatDate(new Date(d+'T12:00:00'),{weekday:'short'})}))
+    :period===14
+      ?Array.from({length:7},(_,i)=>{const slice=days.slice(i*2,i*2+2);return {key:slice[0],count:sessions.filter(s=>slice.includes(localDay(new Date(s.finished)))).length,label:formatDate(new Date(slice[0]+'T12:00:00'),{day:'numeric',month:'short'})}})
+      :Array.from({length:4},(_,i)=>{const slice=days.slice(i*7,Math.min(days.length,i*7+7+(i===3?3:0)));return {key:slice[0],count:sessions.filter(s=>slice.includes(localDay(new Date(s.finished)))).length,label:formatDate(new Date(slice[0]+'T12:00:00'),{day:'numeric',month:'short'})}});
+  const waterTarget=me.data?.water_target_ml||2200;
+  const waterMap=new Map((water.data??[]).map(item=>[item.day,item.ml]));
+  const waterDays=days.map(d=>({day:d,ml:waterMap.get(d)??0}));
+  const waterLogged=waterDays.filter(item=>item.ml>0);
+  const waterAvg=waterLogged.length?waterLogged.reduce((s,item)=>s+item.ml,0)/waterLogged.length:0;
+  const waterPeak=Math.max(1,waterTarget,...waterDays.map(item=>item.ml));
   const points=weights.data?.filter(w=>days.includes(w.day)).reverse()??[];
   const values=points.map(w=>w.grams);
   const first=days.indexOf(points[0]?.day);
@@ -129,14 +144,28 @@ export function Progress({day}:{day:string}){
   const short=(day:string)=>formatDate(new Date(day+'T12:00:00'),{day:'numeric',month:'short'});
   const delta=(values[values.length-1]-values[0])/1000;
   return <>
-    <div className="hub-row period"><b>{t('Последние 28 дней')}</b><small>{short(start)} – {short(day)}</small></div>
+    <div className="segmented" role="group" aria-label={t('Период')}>
+      {([7,14,31] as const).map(p=><button type="button" key={p} className={period===p?'active':''} aria-pressed={period===p} onClick={()=>setPeriod(p)}>{t('{n} дн.',{n:p})}</button>)}
+    </div>
+    <div className="hub-row period"><b>{t('Последние {n} дней',{n:period})}</b><small>{short(start)} – {short(day)}</small></div>
     <section className="hub-panel">
       <div className="hub-row"><b>{t('Тренировки')}</b>{training.data&&<span>{sessions.length} · {num(Math.round(sessions.reduce((sum,s)=>sum+(s.seconds??0),0)/60))} {t('мин')}</span>}</div>
       {training.isError?<Retry retry={()=>void training.refetch()}/>:training.isLoading?<p>{t('Загрузка…')}</p>:
         !sessions.length?<p>{t('Нет завершённых тренировок за этот период')}</p>:
-        <div className="training-bars">{weeks.map((n,i)=><div key={i}>
-          <b>{n}</b><i style={{height:Math.max(3,68*n/Math.max(...weeks))}}/><small>{short(days[i*7])}</small>
+        <div className="training-bars" style={{gridTemplateColumns:`repeat(${buckets.length},minmax(0,1fr))`}}>{buckets.map(b=><div key={b.key}>
+          <b>{b.count}</b><i style={{height:Math.max(3,68*b.count/Math.max(1,...buckets.map(item=>item.count)))}}/><small>{b.label}</small>
         </div>)}</div>}
+    </section>
+    <section className="hub-panel">
+      <div className="hub-row"><b><Droplets size={18}/>{t('Вода')}</b>{water.data&&<span>{waterLogged.length?`${(waterAvg/1000).toFixed(1)} ${t('л/день')}`:`${(waterTarget/1000).toFixed(1)} ${t('л')}`}</span>}</div>
+      {water.isError?<Retry retry={()=>void water.refetch()}/>:water.isLoading?<p>{t('Загрузка…')}</p>:
+        !waterLogged.length?<p>{t('Нет записей воды за этот период')}</p>:
+        <>
+          <div className="water-plot" style={{gridTemplateColumns:`repeat(${waterDays.length},minmax(0,1fr))`}} aria-label={t('График воды')}>
+            {waterDays.map(item=><i key={item.day} title={`${short(item.day)}: ${(item.ml/1000).toFixed(1)} ${t('л')}`} style={{height:Math.max(2,64*item.ml/waterPeak),opacity:item.ml?1:0.2}}/>)}
+          </div>
+          <div className="hub-row"><small>{short(start)}</small><small>{t('Дней с водой: {done} из {total}',{done:waterLogged.length,total:period})}</small><small>{short(day)}</small></div>
+        </>}
     </section>
     <section className="hub-panel">
       <div className="hub-row"><b>{t('Вес тела')}</b>{points.length>1&&<span>{delta>0?'+':''}{num(delta)} {t('кг')}</span>}</div>

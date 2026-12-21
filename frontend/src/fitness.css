@@ -48,6 +48,9 @@ header:has(> .icon) {justify-content:flex-start}
 .training-bars > div {display:grid;align-content:end;justify-items:center;gap:4px}
 .training-bars b {font-weight:500;font-variant-numeric:tabular-nums}
 .training-bars i {background:var(--accent-strong);border-radius:var(--radius-xs);width:66%}
+.period {margin-top:12px}
+.water-plot {display:grid;align-items:end;gap:2px;height:68px;margin-top:12px}
+.water-plot i {display:block;width:100%;border-radius:4px;background:var(--accent)}
 .weight-plot {width:100%;color:var(--accent-strong);margin-top:12px}
 .record {padding:12px 0;border-top:1px solid var(--border);margin-top:8px}
 .record b {flex:none;font-variant-numeric:tabular-nums}
@@ -99,3 +102,23 @@ nav button {min-height:48px;font-size:clamp(10px,2.8vw,12px);gap:4px}
 .app-update > .hub-row:empty {display:none}
 .app-update .hub-row button:not(.icon) {flex:auto;min-height:44px;padding-inline:10px;font-size:14px}
 .app-update small {font-size:13px;line-height:1.45}
+
+.daily-activity .hub-row {gap:6px;flex-wrap:wrap}
+.daily-activity .hub-row b svg {color:var(--accent-strong)}
+.daily-activity output {margin-left:auto;font-weight:600;font-variant-numeric:tabular-nums}
+.daily-target {font-size:13px;color:var(--muted);font-weight:400}
+.daily-activity progress {display:block;appearance:none;width:100%;height:6px;border:none;border-radius:6px;overflow:hidden;margin:6px 0;background:var(--border)}
+.daily-activity progress::-webkit-progress-bar {background:var(--border)}
+.daily-activity progress::-webkit-progress-value {background:var(--accent-strong);border-radius:6px}
+.daily-activity progress::-moz-progress-bar {background:var(--accent-strong)}
+.drink-actions {display:grid;grid-template-columns:1fr 1fr 44px 44px;gap:5px;margin-top:12px}
+.daily-activity .icon,.daily-activity .secondary-button {min-height:44px;min-width:0;padding:4px;font-size:14px}
+.daily-activity .icon {width:44px}
+.daily-activity .icon:disabled {opacity:.35}
+.daily-activity button[aria-expanded=true] {background:var(--accent-soft)}
+.daily-steps,.daily-activity form {margin-top:12px;border-top:1px solid var(--border);padding-top:10px}
+.daily-steps .secondary-button {gap:6px;padding-inline:9px;flex-wrap:wrap}
+.daily-activity form label {display:flex;align-items:center;justify-content:space-between;gap:8px;margin:6px 0}
+.daily-activity form input {width:45%;font-size:16px}
+.daily-activity form .hub-row {margin-top:10px}
+.daily-activity form button {flex:1}
