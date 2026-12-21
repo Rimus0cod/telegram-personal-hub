@@ -21,7 +21,7 @@ from app.models.models import Note, User
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 REPO_ROOT = BACKEND_DIR.parent
 SCRIPTS = REPO_ROOT / "scripts"
-EXPECTED_HEAD = "0021_food_favorites"
+EXPECTED_HEAD = "0022_water_logs"
 
 
 def _bash_path(path: Path) -> str:
