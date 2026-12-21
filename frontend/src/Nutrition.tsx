@@ -101,15 +101,21 @@ export default function Nutrition({request,initData,setNotice,widgetLink,openGoa
   const [voiceBusy,setVoiceBusy]=useState(false);
   const [voiceError,setVoiceError]=useState('');
   const [voiceTextInput,setVoiceTextInput]=useState('');
+  const [cloudConsent,setCloudConsent]=useState(false);
+  const [voiceProvider,setVoiceProvider]=useState<'gemini'|'fallback'|'local'>('local');
+  const voiceRequest=useRef<AbortController|null>(null);
+  const voiceOptions=useQuery({
+   queryKey:['nutrition-voice-options'], enabled:voiceSheetOpen&&!!initData, retry:false,
+   queryFn:()=>request('/nutrition/voice-options') as Promise<{gemini:boolean}>,
+  });
+  const useCloud=voiceOptions.data?.gemini===true&&cloudConsent;
   const [parsedResult,setParsedResult]=useState<ParsedResult|null>(null);
   const [parsedMealType,setParsedMealType]=useState('lunch');
   const [parsedWaterChecked,setParsedWaterChecked]=useState(true);
   const mediaRecorderRef=useRef<MediaRecorder|null>(null);
   const mediaStreamRef=useRef<MediaStream|null>(null);
   const nativeRecordingRef=useRef(false);
-  const voiceChunksRef=useRef<Blob[]>([]);
   const voiceTimerRef=useRef<number|null>(null);
-  const voiceAbortRef=useRef(false);
   const [foodSource,setFoodSource]=useState<'catalog'|'recent'|'favorites'>('catalog');
   const [recentFilter,setRecentFilter]=useState<'frequent'|'recent'|'favorites'|'breakfast'|'lunch'|'dinner'|'snack'>('frequent');
  const [foodTypeFilter,setFoodTypeFilter]=useState<'all'|'prepared_meal'|'ingredient'>('all');
@@ -295,22 +301,33 @@ export default function Nutrition({request,initData,setNotice,widgetLink,openGoa
   setVoiceRecording(false);
  }
  async function uploadVoiceBlob(blob:Blob){
-  if(!blob.size){setVoiceError(t('Ничего не распознано. Попробуйте сказать чётче.'));return}
+  const signal=voiceRequest.current?.signal;
+  if(!signal||signal.aborted)return;
+  setCloudConsent(false);
+  if(!blob.size){setVoiceBusy(false);setVoiceError(t('Ничего не распознано. Попробуйте сказать чётче.'));return}
   setVoiceBusy(true);setVoiceError('');
   try{
-   const data=await request(`/nutrition/voice-parse?lang=${encodeURIComponent(uiLanguage)}`,{
+   const params=new URLSearchParams({lang:uiLanguage,speech_lang:uiLanguage});
+   if(useCloud)params.set('cloud','true');
+   const data=await request(`/nutrition/voice-parse?${params}`,{
     method:'POST',
+    signal,
     headers:{'Content-Type':blob.type||'audio/webm'},
     body:blob,
     timeoutMs:45_000,
    });
+   if(signal.aborted)return;
+   setVoiceProvider(data.provider==='gemini'?'gemini':useCloud?'fallback':'local');
    applyParsedPayload(data);
   }catch(e:any){
-   setVoiceError(friendlyError(e,t)||t('Не удалось разобрать фразу. Попробуйте ещё раз.'));
-  }finally{setVoiceBusy(false)}
+   if(!signal.aborted)setVoiceError(friendlyError(e,t)||t('Не удалось разобрать фразу. Попробуйте ещё раз.'));
+  }finally{if(!signal.aborted)setVoiceBusy(false)}
  }
  function closeVoiceSheet(){
-  voiceAbortRef.current=true;
+  voiceRequest.current?.abort();
+  setCloudConsent(false);
+  setVoiceProvider('local');
+  setVoiceTextInput('');
   if(nativeRecordingRef.current){
    nativeRecordingRef.current=false;
    void cancelAudioRecordNative().catch(()=>undefined);
@@ -324,36 +341,46 @@ export default function Nutrition({request,initData,setNotice,widgetLink,openGoa
  }
  async function parseTypedVoiceText(){
   const text=voiceTextInput.trim();
-  if(!text)return;
+  if(!text||voiceBusy||voiceRecording)return;
+  voiceRequest.current=new AbortController();
+  const {signal}=voiceRequest.current;
+  setCloudConsent(false);
+  setVoiceProvider('local');
   setVoiceBusy(true);setVoiceError('');
   try{
-   const data=await request('/nutrition/parse-text',{method:'POST',body:JSON.stringify({text,lang:uiLanguage})});
-   applyParsedPayload(data);
+   const data=await request('/nutrition/parse-text',{method:'POST',signal,body:JSON.stringify({text,lang:uiLanguage})});
+   if(!signal.aborted)applyParsedPayload(data);
   }catch(e:any){
-   setVoiceError(friendlyError(e,t)||t('Не удалось разобрать фразу. Попробуйте ещё раз.'));
-  }finally{setVoiceBusy(false)}
+   if(!signal.aborted)setVoiceError(friendlyError(e,t)||t('Не удалось разобрать фразу. Попробуйте ещё раз.'));
+  }finally{if(!signal.aborted)setVoiceBusy(false)}
  }
  async function finishNativeRecording(){
   if(!nativeRecordingRef.current)return;
   nativeRecordingRef.current=false;
   stopMediaTracks();
-  if(voiceAbortRef.current){void cancelAudioRecordNative().catch(()=>undefined);return}
+  const signal=voiceRequest.current?.signal;
+  if(!signal||signal.aborted){void cancelAudioRecordNative().catch(()=>undefined);return}
   setVoiceBusy(true);setVoiceError('');
   try{
    const blob=await stopAudioRecordNative();
+   if(signal.aborted)return;
    await uploadVoiceBlob(blob);
   }catch(e:any){
+   if(signal.aborted)return;
    const code=e?.message?` (${e.message})`:'';
    setVoiceError(`${t('Не удалось получить доступ к микрофону.')}${code}`);
    setVoiceBusy(false);
   }
  }
  async function startVoiceRecording(){
-  setVoiceError('');setParsedResult(null);voiceAbortRef.current=false;
+  voiceRequest.current=new AbortController();
+  const {signal}=voiceRequest.current;
+  setVoiceBusy(true);
+  setVoiceError('');setParsedResult(null);
   if(canUseNativeAudioRecord()){
    try{
     await startAudioRecordNative();
-    if(voiceAbortRef.current){void cancelAudioRecordNative().catch(()=>undefined);return}
+    if(signal.aborted){void cancelAudioRecordNative().catch(()=>undefined);return}
     nativeRecordingRef.current=true;
     setVoiceRecording(true);setVoiceSeconds(0);
     const started=Date.now();
@@ -363,14 +390,16 @@ export default function Nutrition({request,initData,setNotice,widgetLink,openGoa
      if(elapsed>=25&&nativeRecordingRef.current){void finishNativeRecording()}
     },250);
    }catch(e:any){
+    if(signal.aborted)return;
     nativeRecordingRef.current=false;
     stopMediaTracks();
     const detail=e?.message?` (${e.message})`:'';
     setVoiceError(`${t('Не удалось получить доступ к микрофону.')}${detail}`);
-   }
+   }finally{if(!signal.aborted)setVoiceBusy(false)}
    return;
   }
   if(typeof navigator==='undefined'||!navigator.mediaDevices?.getUserMedia||typeof MediaRecorder==='undefined'){
+   setVoiceBusy(false);
    setVoiceError(t('Запись не поддерживается на этом устройстве. Используйте текст ниже.'));return;
   }
   try{
@@ -385,6 +414,7 @@ export default function Nutrition({request,initData,setNotice,widgetLink,openGoa
      throw firstErr;
     }
    }
+   if(signal.aborted){stream.getTracks().forEach(track=>track.stop());return}
    mediaStreamRef.current=stream;
    const preferred=['audio/webm;codecs=opus','audio/webm','audio/mp4'].find(type=>{try{return MediaRecorder.isTypeSupported(type)}catch{return false}});
    let recorder:MediaRecorder;
@@ -394,12 +424,12 @@ export default function Nutrition({request,initData,setNotice,widgetLink,openGoa
     recorder=new MediaRecorder(stream);
    }
    mediaRecorderRef.current=recorder;
-   voiceChunksRef.current=[];
-   recorder.ondataavailable=(event:BlobEvent)=>{if(event.data&&event.data.size>0)voiceChunksRef.current.push(event.data)};
+   const chunks:Blob[]=[];
+   recorder.ondataavailable=(event:BlobEvent)=>{if(event.data?.size)chunks.push(event.data)};
    recorder.onstop=async()=>{
-    const blob=new Blob(voiceChunksRef.current,{type:recorder.mimeType||'audio/webm'});
+    if(signal.aborted)return;
+    const blob=new Blob(chunks,{type:recorder.mimeType||'audio/webm'});
     stopMediaTracks();
-    if(voiceAbortRef.current)return;
     await uploadVoiceBlob(blob);
    };
    recorder.start();
@@ -411,10 +441,11 @@ export default function Nutrition({request,initData,setNotice,widgetLink,openGoa
     if(elapsed>=25&&mediaRecorderRef.current?.state==='recording'){mediaRecorderRef.current.stop()}
    },250);
   }catch(e:any){
+   if(signal.aborted)return;
    stopMediaTracks();
    const detail=e?.name?` (${e.name})`:'';
    setVoiceError(`${t('Не удалось получить доступ к микрофону.')}${detail}`);
-  }
+  }finally{if(!signal.aborted)setVoiceBusy(false)}
  }
  function stopVoiceRecording(){
   if(nativeRecordingRef.current){void finishNativeRecording();return}
@@ -458,7 +489,18 @@ export default function Nutrition({request,initData,setNotice,widgetLink,openGoa
    setVoiceError(friendlyError(e,t)||t('Не удалось разобрать фразу. Попробуйте ещё раз.'));
   }finally{setVoiceBusy(false)}
  }
- useEffect(()=>()=>{voiceAbortRef.current=true;stopMediaTracks()},[]);
+ useEffect(()=>()=>{
+  voiceRequest.current?.abort();
+  if(nativeRecordingRef.current)void cancelAudioRecordNative().catch(()=>undefined);
+  stopMediaTracks();
+ },[]);
+ function getVoiceStatus(){
+  if(parsedResult&&voiceProvider==='fallback')return t('Gemini недоступен. Запись распознал Whisper.');
+  if(useCloud)return t('Аудио получит Google Gemini');
+  if(parsedResult&&voiceProvider==='gemini')return 'Google Gemini';
+  return t('Голос или текст · локально на сервере');
+ }
+ const voiceStatus=getVoiceStatus();
  function persistTargets(){if(targetError){setNotice(t(targetError.key,formatIssueParams(uiLanguage,targetError.params)));return}const validWater=Number.isInteger(waterTarget)&&waterTarget>=500&&waterTarget<=10000?waterTarget:undefined;saveTarget.mutate({calorie_target:target,protein_target:proteinTarget,carbs_target:carbsTarget,fat_target:fatTarget,...(validWater!==undefined?{water_target_ml:validWater}:{})})}
  const autoCalculated=useMemo(()=>calculateAutoNutritionTargets({sex:bodySex,age:Number(bodyAge),heightCm:Number(bodyHeight),weightKg:Number(bodyWeight.replace(',','.')),activity:bodyActivity,goal:bodyGoal}),[bodySex,bodyAge,bodyHeight,bodyWeight,bodyActivity,bodyGoal]);
  function applyAutoTargets(){if(!autoCalculated)return;setTarget(autoCalculated.calories);setProteinTarget(autoCalculated.protein);setCarbsTarget(autoCalculated.carbs);setFatTarget(autoCalculated.fat);setAutoMacros(false);const validWater=Number.isInteger(waterTarget)&&waterTarget>=500&&waterTarget<=10000?waterTarget:undefined;saveTarget.mutate({calorie_target:autoCalculated.calories,protein_target:autoCalculated.protein,carbs_target:autoCalculated.carbs,fat_target:autoCalculated.fat,...(validWater!==undefined?{water_target_ml:validWater}:{})});setGoalMode('manual')}
@@ -547,7 +589,7 @@ export default function Nutrition({request,initData,setNotice,widgetLink,openGoa
 
   {voiceSheetOpen&&<div className="sheet-backdrop" onClick={closeVoiceSheet}>
    <section className="sheet voice-sheet" role="dialog" aria-modal="true" aria-label={t('Голосовой ввод')} onClick={e=>e.stopPropagation()}>
-    <div className="sheet-head"><div><b>{t('Голосовой ввод')}</b><small>{t('Голос или текст · локально на сервере')}</small></div><button className="icon" onClick={closeVoiceSheet} aria-label={t('Закрыть')}><X size={19}/></button></div>
+    <div className="sheet-head"><div><b>{t('Голосовой ввод')}</b><small>{voiceStatus}</small></div><button className="icon" onClick={closeVoiceSheet} aria-label={t('Закрыть')}><X size={19}/></button></div>
     <div className="sheet-body voice-sheet-body">
      {!parsedResult?<>
       <button type="button" className={`primary-button voice-record-btn ${voiceRecording?'recording':''}`} disabled={voiceBusy} onClick={()=>voiceRecording?stopVoiceRecording():void startVoiceRecording()}>
@@ -555,11 +597,20 @@ export default function Nutrition({request,initData,setNotice,widgetLink,openGoa
        <span>{voiceBusy?t('Распознаём речь…'):voiceRecording?`${t('Остановить')} · ${t('Идёт запись… {sec} с',{sec:voiceSeconds})}`:t('Начать запись')}</span>
       </button>
       <div className="scanner-manual">
-       <label className="field">{t('Или напишите, что съели')}<div className="scanner-input-row"><input maxLength={500} value={voiceTextInput} onChange={e=>setVoiceTextInput(e.target.value)} placeholder={t('Например, 200 г творога и банан')} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();void parseTypedVoiceText()}}}/><button type="button" className="secondary-button compact" disabled={voiceBusy||!voiceTextInput.trim()} onClick={()=>void parseTypedVoiceText()}>{t('Разобрать')}</button></div></label>
+       <label className="field">{t('Или напишите, что съели')}<div className="scanner-input-row"><input maxLength={500} disabled={voiceRecording||voiceBusy} value={voiceTextInput} onChange={e=>setVoiceTextInput(e.target.value)} placeholder={t('Например, 200 г творога и банан')} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();void parseTypedVoiceText()}}}/><button type="button" className="secondary-button compact" disabled={voiceRecording||voiceBusy||!voiceTextInput.trim()} onClick={()=>void parseTypedVoiceText()}>{t('Разобрать')}</button></div></label>
       </div>
       <small className="voice-hints">{t('Примеры: «На завтрак съел двести граммов творога, банан и выпил стакан воды», «На обед 150 г курицы, на ужин банан».')}</small>
+      {voiceOptions.data?.gemini&&<label className="voice-consent" title={t('Аудио получит Google Gemini')}>
+       <input type="checkbox" checked={cloudConsent} disabled={voiceBusy||voiceRecording} onChange={e=>setCloudConsent(e.target.checked)}/>
+       <span>{t('Распознавание текста с помощью ИИ')}</span>
+      </label>}
      </>:<div className="voice-confirm">
-      {parsedResult.transcript&&<div className="voice-transcript">{parsedResult.transcript}</div>}
+      {parsedResult.transcript&&<div className="voice-transcript">
+       <span>{parsedResult.transcript}</span>
+       <button type="button" disabled={voiceBusy} onClick={()=>{
+        setVoiceTextInput(parsedResult.transcript);setParsedResult(null);setVoiceError('');
+       }}>{t('Исправить текст')}</button>
+      </div>}
       {(()=>{
        const updateParsedItem=(idx:number,patch:Partial<ParsedItem>)=>setParsedResult(prev=>prev?{...prev,items:prev.items.map((it,i)=>i===idx?{...it,...patch}:it)}:prev);
        const voiceSourceLabel=(source:string)=>{

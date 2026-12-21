@@ -12,6 +12,7 @@ from fastapi import HTTPException
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.config import STT_TIMEOUT_SECONDS, STT_URL
+from app.services.voice_gemini import FoodMention
 from app.models.models import CatalogItem, MealEntry, PersonalFood, User
 
 MAX_AUDIO_BYTES = 1_500_000
@@ -43,7 +44,7 @@ for _mt, _stems in (
 _FILLER_RE = re.compile(
     r"\b(?:я|сегодня|съел[аи]?|поел[аи]?|покушал[аи]?|скушал[аи]?|выпил[аи]?|попил[аи]?|"
     r"добавь|запиши|посчитай|ещё|еще|потом|затем|примерно|около|где-то|просто|"
-    r"з'?їв|з'?їла|випив|випила|додай|i|ate|had|drank|log|add)\b",
+    r"сьогодні|з'?їв|з'?їла|випив|випила|додай|i|ate|had|drank|log|add)\b",
     re.I,
 )
 
@@ -88,7 +89,7 @@ _SPOKEN_NUMBERS: dict[str, tuple[float, int]] = {
     "полтора": (1.5, 1), "полторы": (1.5, 1), "півтора": (1.5, 1), "півтори": (1.5, 1),
     "пару": (2.0, 1), "пара": (2.0, 1), "парочку": (2.0, 1),
     # Units (RU/UK/EN)
-    "один": (1.0, 1), "одна": (1.0, 1), "одну": (1.0, 1), "одного": (1.0, 1), "одно": (1.0, 1), "one": (1.0, 1),
+    "один": (1.0, 1), "одна": (1.0, 1), "одну": (1.0, 1), "одного": (1.0, 1), "одно": (1.0, 1), "одне": (1.0, 1), "one": (1.0, 1),
     "два": (2.0, 1), "две": (2.0, 1), "дві": (2.0, 1), "двух": (2.0, 1), "two": (2.0, 1),
     "три": (3.0, 1), "трёх": (3.0, 1), "трех": (3.0, 1), "three": (3.0, 1),
     "четыре": (4.0, 1), "чотири": (4.0, 1), "четырёх": (4.0, 1), "four": (4.0, 1),
@@ -141,16 +142,21 @@ _TRAILING_HALF_RE = re.compile(r"^(\s+(?:с\s+половиной|з\s+полов
 # Approximate default weight when user specifies pieces (e.g. "2 яйца", "банан").
 _UNIT_WEIGHT_HINTS: tuple[tuple[str, int], ...] = (
     ("яйц", 55),
+    ("яєц", 55),
+    ("яиц", 55),
     ("egg", 55),
     ("банан", 120),
     ("banan", 120),
     ("яблок", 150),
     ("яблук", 150),
+    ("груш", 150),
+    ("pear", 150),
     ("appl", 150),
     ("апельсин", 150),
     ("киви", 75),
     ("ківі", 75),
     ("помидор", 120),
+    ("помідор", 120),
     ("томат", 120),
     ("огур", 100),
     ("огір", 100),
@@ -165,12 +171,12 @@ _UNIT_WEIGHT_HINTS: tuple[tuple[str, int], ...] = (
 )
 
 _UNIT_QTY_RE = re.compile(
-    r"(?:(\d+(?:[.,]\d+)?)|(" + "|".join(re.escape(w) for w in _NUMBER_WORDS) + r"))\s*"
+    r"(?<!\w)(?:(\d+(?:[.,]\d+)?)|(" + "|".join(re.escape(w) for w in _NUMBER_WORDS) + r"))\s*"
     r"(кг|kg|килограмм[аові]*|кілограм[аиіові]*|гр\.?|грамм[аові]*|грам[аиіові]*|г|g|"
     r"л|литр[аові]*|літр[аиіові]*|liter[s]?|l|мл|миллилитр[аові]*|мілілітр[аиіові]*|milliliter[s]?|ml|"
     r"шт\.?|штук[аиі]?|pcs?|кусок|куска|ломтик[а]?|ложк[аиуі]|ст\.?\s*л\.?|ч\.?\s*л\.?|"
     r"стакан(?:чик)?[аові]*|склянк[аиуі]|кружк[аиуі]|чашк[аиуі]|cup[s]?|"
-    r"бутылк[аиу]|пляшк[аиу]|bottle[s]?|тарелк[аиу]|порци[яюі]|serving)",
+    r"бутылк[аиу]|пляшк[аиу]|bottle[s]?|тарелк[аиу]|тарілк[аиу]|порци[яюи]|порці[яюї]|serving)(?!\w)",
     re.I,
 )
 
@@ -269,6 +275,8 @@ def _choose_catalog_display(row: CatalogItem, lang: str) -> str:
 
 def _normalize_word(word: str) -> str:
     w = word.lower().replace("ё", "е").strip(".,!?:;()[]{}\"'`’")
+    if w in {"яйцо", "яйце", "яйца", "яйця", "яиц", "яєць"}:
+        return "яйц"
     # Minimal Cyrillic/Latin stemming for common food inflections.
     for suffix in (
         "ового", "евого", "ной", "ную", "ного", "ным", "ными", "ные", "ая", "яя",
@@ -306,7 +314,7 @@ def _format_number(value: float) -> str:
 
 def _normalize_spoken_numbers(text: str) -> str:
     """Convert compound half-units and spoken cardinal numbers (RU/UK/EN) to digits."""
-    result = text
+    result = text.replace("’", "'").replace("ʼ", "'")
     for pattern, replacement in _COMPOUND_REPLACEMENTS:
         result = pattern.sub(replacement, result)
 
@@ -365,7 +373,10 @@ def _normalize_spoken_numbers(text: str) -> str:
         i = j
 
     out.append(result[pos:])
-    return "".join(out)
+    return re.sub(
+        r"(\d+(?:[.,]\d+)?)\s*(?:відсот(?:ок|ки|ків)|процент(?:а|ов)?|percent)\b",
+        r"\1%", "".join(out), flags=re.I,
+    )
 
 
 def _meal_type_for_token(token: str) -> str | None:
@@ -466,7 +477,7 @@ def _parse_clause(raw_clause: str) -> tuple[str, int | None, bool]:
             or unit.startswith(("грам", "миллилитр", "мілілітр", "milliliter"))
         ):
             return rest, max(1, min(10000, int(round(qty)))), False
-        if unit.startswith("ст.л") or unit == "стл":
+        if unit.startswith(("ст.л", "ложк")) or unit == "стл":
             return rest, max(1, min(10000, int(round(qty * 15)))), False
         if unit.startswith("ч.л") or unit == "чл":
             return rest, max(1, min(10000, int(round(qty * 5)))), False
@@ -474,7 +485,7 @@ def _parse_clause(raw_clause: str) -> tuple[str, int | None, bool]:
             return rest, max(1, min(10000, int(round(qty * 250)))), False
         if unit.startswith(("бутылк", "пляшк", "bottle")):
             return rest, max(1, min(10000, int(round(qty * 500)))), False
-        if unit.startswith("тарелк") or unit.startswith("порци"):
+        if unit.startswith(("тарелк", "тарілк", "порци", "порці", "serving")):
             return rest, max(1, min(10000, int(round(qty * 250)))), False
         if unit in {"кусок", "куска", "ломтик", "ломтика"}:
             return rest, max(1, min(10000, int(round(qty * 30)))), False
@@ -679,12 +690,10 @@ def parse_nutrition_text(db: Session, user: User, text: str, lang: str = "ru") -
     transcript = text.strip()
     normalized = _normalize_spoken_numbers(transcript)
     sections = _split_by_meal_sections(normalized)
-    user_candidates = _load_user_candidates(db, user)
-    catalog_cache = _get_shared_catalog_cache(db, lang)
 
     primary_meal_type: str | None = None
     total_water_ml = 0
-    items: list[dict] = []
+    mentions: list[FoodMention] = []
 
     for section_meal_type, seg_text in sections:
         if primary_meal_type is None and section_meal_type is not None:
@@ -700,49 +709,77 @@ def parse_nutrition_text(db: Session, user: User, text: str, lang: str = "ru") -
             query, explicit_grams, _is_pieces = _parse_clause(raw_clause)
             if not query:
                 continue
-            q_tokens = _tokenize(query)
-            if not q_tokens:
-                continue
-            best_candidate: _Candidate | None = None
-            best_score = 0.0
-            for candidate in user_candidates:
-                score = _score_candidate(query, q_tokens, candidate)
-                if score > best_score:
-                    best_score = score
-                    best_candidate = candidate
-            matched_catalog_indices: set[int] = set()
-            for qt in q_tokens:
-                matched_catalog_indices.update(catalog_cache.token_index.get(_index_key(qt), ()))
-            for idx in matched_catalog_indices:
-                candidate = catalog_cache.candidates[idx]
-                score = _score_candidate(query, q_tokens, candidate)
-                if score > best_score:
-                    best_score = score
-                    best_candidate = candidate
-            if best_candidate and best_score >= 1.2:
-                grams = explicit_grams if explicit_grams is not None else _default_piece_grams(
-                    query, best_candidate.serving_size or 100
-                )
-                items.append(_scale_item(best_candidate, query, grams, section_meal_type))
-            else:
-                items.append(
-                    {
-                        "query": query,
-                        "matched": False,
-                        "name": query.capitalize(),
-                        "meal_type": section_meal_type,
-                        "grams": explicit_grams if explicit_grams is not None else 100,
-                        "calories": 0,
-                        "protein": None,
-                        "carbs": None,
-                        "fat": None,
-                        "kcal_per_100g": 0.0,
-                        "protein_per_100g": None,
-                        "carbs_per_100g": None,
-                        "fat_per_100g": None,
-                        "source": "unmatched",
-                    }
-                )
+            mentions.append(FoodMention(
+                name=query[:500], quantity=explicit_grams or 1,
+                unit="g" if explicit_grams is not None else "piece", meal_type=section_meal_type,
+            ))
+
+    return match_nutrition_items(
+        db, user, lang, transcript, mentions, total_water_ml, primary_meal_type,
+    )
+
+
+def match_nutrition_items(
+    db: Session, user: User, lang: str, transcript: str, mentions: list[FoodMention],
+    total_water_ml: int, primary_meal_type: str | None = None,
+) -> dict:
+    """Resolve local and cloud mentions against the same private and shared foods."""
+    user_candidates = _load_user_candidates(db, user)
+    catalog_cache = _get_shared_catalog_cache(db, lang)
+    items: list[dict] = []
+    for mention in mentions:
+        query = mention.name
+        section_meal_type = mention.meal_type
+        if primary_meal_type is None:
+            primary_meal_type = section_meal_type
+        q_tokens = _tokenize(query)
+        if not q_tokens:
+            continue
+        best_candidate: _Candidate | None = None
+        best_score = 0.0
+        for candidate in user_candidates:
+            score = _score_candidate(query, q_tokens, candidate)
+            if score > best_score:
+                best_score = score
+                best_candidate = candidate
+        matched_catalog_indices: set[int] = set()
+        for qt in q_tokens:
+            matched_catalog_indices.update(catalog_cache.token_index.get(_index_key(qt), ()))
+        for idx in matched_catalog_indices:
+            candidate = catalog_cache.candidates[idx]
+            score = _score_candidate(query, q_tokens, candidate)
+            if score > best_score:
+                best_score = score
+                best_candidate = candidate
+        matched = best_candidate if best_score >= 1.2 else None
+        serving = (matched.serving_size or 100) if matched else 100
+        unit_grams = 1
+        if mention.unit == "piece":
+            unit_grams = _default_piece_grams(query, serving)
+        elif mention.unit == "serving":
+            unit_grams = serving
+        grams = max(1, min(10000, round(mention.quantity * unit_grams)))
+        if matched:
+            items.append(_scale_item(matched, query, grams, section_meal_type))
+        else:
+            items.append(
+                {
+                    "query": query,
+                    "matched": False,
+                    "name": query.capitalize(),
+                    "meal_type": section_meal_type,
+                    "grams": grams,
+                    "calories": 0,
+                    "protein": None,
+                    "carbs": None,
+                    "fat": None,
+                    "kcal_per_100g": 0.0,
+                    "protein_per_100g": None,
+                    "carbs_per_100g": None,
+                    "fat_per_100g": None,
+                    "source": "unmatched",
+                }
+            )
 
     return {
         "transcript": transcript,

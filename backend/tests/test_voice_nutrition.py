@@ -1,7 +1,140 @@
 """Tests for local voice/text nutrition parsing and user isolation."""
 
+import base64
+import json
+
+import httpx
+import pytest
+
 from app.models.models import CatalogItem, PersonalFood
 from app.services import voice_nutrition
+
+
+@pytest.mark.parametrize(("phrase", "query", "grams"), [
+    ("двісті грамів гречки", "гречки", 200),
+    ("двести граммов творога", "творога", 200),
+    ("дві груші", "груші", 300),
+    ("дві ложки сметани", "сметани", 30),
+    ("з’їв 150г вівсянки", "вівсянки", 150),
+    ("півтора літра молока", "молока", 1500),
+    ("сьогодні з'їв дві груші", "груші", 300),
+    ("одне яблуко", "яблуко", 150),
+])
+def test_spoken_unit_boundaries(phrase, query, grams):
+    normalized = voice_nutrition._normalize_spoken_numbers(phrase)
+    assert voice_nutrition._parse_clause(normalized)[:2] == (query, grams)
+
+
+def test_uk_fat_and_multiple_meals(api):
+    _seed_catalog(api.db)
+    body = api.client.post("/api/v1/nutrition/parse-text", json={
+        "lang": "uk", "text": "На сніданок з’їв двісті грамів сиру, п’ять відсотків жирності, на обід банан",
+    }).json()
+    assert [(i["name"], i["grams"], i["meal_type"]) for i in body["items"]] == [
+        ("Сир кисломолочний 5%", 200, "breakfast"), ("Банан", 120, "lunch"),
+    ]
+
+
+def test_inflected_eggs(api):
+    api.db.add(PersonalFood(user_id=api.user1.id, name="Яйце", kcal=155, serving_size=55))
+    api.db.commit()
+    for phrase in ("два варених яйця", "два яйца", "три яйця"):
+        item = voice_nutrition.parse_nutrition_text(api.db, api.user1, phrase, "uk")["items"][0]
+        assert item["matched"] and item["name"] == "Яйце"
+        assert item["grams"] == (165 if phrase.startswith("три") else 110)
+
+
+def test_language_and_explicit_consent(api, monkeypatch):
+    calls = []
+    def local(audio, content_type, lang=None):
+        calls.append(lang)
+        return "банан"
+    monkeypatch.setattr("app.api.nutrition.transcribe_audio", local)
+    monkeypatch.setattr("app.core.config.VOICE_GEMINI_API_KEY", "test")
+    monkeypatch.setattr("app.core.config.VOICE_GEMINI_ENABLED", True)
+    def unexpected(*args, **kwargs):
+        pytest.fail("No Gemini call expected")
+    monkeypatch.setattr(httpx.AsyncClient, "post", unexpected)
+    route = "/api/v1/nutrition/voice-parse?lang=ru"
+    assert api.client.get("/api/v1/nutrition/voice-options").json() == {"gemini": True}
+    for suffix in ["", "&speech_lang=uk", "&speech_lang=auto"]:
+        assert api.client.post(route + suffix, content=b"voice").status_code == 200
+    monkeypatch.setattr("app.core.config.VOICE_GEMINI_ENABLED", False)
+    assert api.client.get("/api/v1/nutrition/voice-options").json() == {"gemini": False}
+    assert api.client.post(route + "&cloud=true", content=b"voice").status_code == 200
+    assert calls == ["ru", "uk", None, "ru"]
+    assert api.client.post(route + "&speech_lang=zz", content=b"voice").status_code == 422
+
+
+@pytest.fixture
+def cloud(monkeypatch):
+    monkeypatch.setattr("app.core.config.VOICE_GEMINI_ENABLED", True)
+    monkeypatch.setattr("app.core.config.VOICE_GEMINI_API_KEY", "test-key")
+    return "/api/v1/nutrition/voice-parse?lang=uk&cloud=true"
+
+
+def test_gemini_private_match_and_catalog_macros(api, cloud, monkeypatch):
+    _seed_catalog(api.db)
+    api.db.add(PersonalFood(user_id=api.user1.id, name="Особистий коктейль", kcal=200, serving_size=50))
+    api.db.commit()
+    async def post(self, url, **kw):
+        assert "test-key" not in url and kw["headers"]["x-goog-api-key"] == "test-key"
+        payload = kw["json"]
+        assert "Spoken language hint: Ukrainian" in payload["contents"][0]["parts"][0]["text"]
+        assert "Особистий" not in str(payload) and str(api.user1.telegram_id) not in str(payload)
+        audio = payload["contents"][0]["parts"][-1]["inlineData"]
+        assert audio["mimeType"] == "audio/m4a" and base64.b64decode(audio["data"]) == b"sample"
+        result = {"transcript": "Два банани, коктейль і вода", "water_ml": 250, "items": [
+            {"name": "Банан", "quantity": 2, "unit": "piece", "meal_type": "breakfast"},
+            {"name": "Особистий коктейль", "quantity": 1, "unit": "serving", "meal_type": "lunch"},
+        ]}
+        return httpx.Response(200, json={"candidates": [{"finishReason": "STOP", "content": {
+            "parts": [{"text": json.dumps(result)}]}}]})
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+    def recognize():
+        return api.client.post(cloud + "&speech_lang=uk", content=b"sample", headers={"Content-Type": "audio/mp4"}).json()
+    result = recognize()
+    assert result["provider"] == "gemini" and result["water_ml"] == 250
+    assert [(i["grams"], i["calories"], i["meal_type"]) for i in result["items"]] == [
+        (240, 214, "breakfast"), (50, 100, "lunch"),
+    ]
+    api.holder["user"] = api.user2
+    assert not recognize()["items"][1]["matched"]
+
+
+@pytest.mark.parametrize("error", [429, 503, "timeout", "invalid", "blocked"])
+def test_gemini_fallback(api, cloud, monkeypatch, error):
+    _seed_catalog(api.db)
+    async def post(*args, **kwargs):
+        if error == "timeout":
+            raise httpx.ReadTimeout("timeout")
+        if isinstance(error, int):
+            return httpx.Response(error)
+        if error == "blocked":
+            return httpx.Response(200, json={"promptFeedback": {"blockReason": "SAFETY"}})
+        return httpx.Response(200, json={"candidates": [{"finishReason": "STOP", "content": {
+            "parts": [{"text": '{"transcript":"bad","items":[],"water_ml":-50}'}]}}]})
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+    monkeypatch.setattr("app.api.nutrition.transcribe_audio", lambda *a, **kw: "два банани")
+    result = api.client.post(cloud, content=b"voice").json()
+    assert result["provider"] == "whisper" and result["items"][0]["grams"] == 240
+
+
+def test_cloud_budget_uses_whisper_when_redis_cannot_approve(api, cloud, monkeypatch):
+    from app.core import rate_limit
+
+    class Unavailable:
+        async def check(self, user_id, categories, **kwargs):
+            assert user_id == api.user1.id
+            return None
+
+    async def unexpected(*args, **kwargs):
+        pytest.fail("Cloud budget unavailable")
+
+    monkeypatch.setattr(rate_limit, "get_limiter", lambda: Unavailable())
+    monkeypatch.setattr(httpx.AsyncClient, "post", unexpected)
+    monkeypatch.setattr("app.api.nutrition.transcribe_audio", lambda *a, **kw: "банан")
+    assert api.client.post(cloud, content=b"voice").json()["provider"] == "whisper"
 
 
 def _seed_catalog(db):

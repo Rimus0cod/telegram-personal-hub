@@ -39,14 +39,20 @@ Regenerate with `python -m tools.api_index` from backend. The CI test compares t
 | `/api/v1/nutrition/favorites` | GET, PUT |
 | `/api/v1/nutrition/favorites/{favorite_id}` | DELETE |
 | `/api/v1/nutrition/food-sources` | GET |
+| `/api/v1/nutrition/parse-text` | POST |
 | `/api/v1/nutrition/personal-foods` | GET, POST |
 | `/api/v1/nutrition/personal-foods/{personal_food_id}` | DELETE, PATCH |
 | `/api/v1/nutrition/recipes` | GET, POST |
 | `/api/v1/nutrition/recipes/{recipe_id}` | DELETE |
+| `/api/v1/nutrition/voice-options` | GET |
+| `/api/v1/nutrition/voice-parse` | POST |
 | `/api/v1/nutrition/{meal_id}` | DELETE, PATCH |
 | `/api/v1/planner/days` | GET |
 | `/api/v1/planner/days/{day}` | GET, PUT |
 | `/api/v1/progress/training` | GET |
+| `/api/v1/progress/water` | GET |
+| `/api/v1/progress/water/{day}` | PUT |
+| `/api/v1/progress/water/{day}/add` | POST |
 | `/api/v1/progress/weight` | GET |
 | `/api/v1/progress/weight/{day}` | PUT |
 | `/api/v1/tasks` | GET, POST |

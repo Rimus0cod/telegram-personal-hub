@@ -848,6 +848,7 @@ _EXPECTED_SCHEMA = {
             "protein_target": ("INTEGER", False, "120"),
             "carbs_target": ("INTEGER", False, "250"),
             "fat_target": ("INTEGER", False, "70"),
+            "water_target_ml": ("INTEGER", False, "2200"),
             "created_at": ("DATETIME", False, None),
         },
         "indexes": {
@@ -897,6 +898,15 @@ _EXPECTED_SCHEMA = {
             "snapshot": ("JSON", False, None),
         },
         "indexes": {"uq_favorite_user_key": (("user_id", "food_key"), True)},
+    },
+    "water_logs": {
+        "columns": {
+            "id": ("INTEGER", False, None),
+            "user_id": ("INTEGER", False, None),
+            "day": ("VARCHAR(10)", False, None),
+            "ml": ("INTEGER", False, "0"),
+        },
+        "indexes": {"uq_water_logs_user_day": (("user_id", "day"), True)},
     },
     "body_weights": {
         "columns": {
@@ -2667,6 +2677,7 @@ _PG_EXPECTED_SCHEMA = {
             "protein_target": ("INTEGER", False, "120"),
             "carbs_target": ("INTEGER", False, "250"),
             "fat_target": ("INTEGER", False, "70"),
+            "water_target_ml": ("INTEGER", False, "2200"),
             "created_at": ("TIMESTAMP WITH TIME ZONE", False, None),
         },
         "indexes": {
@@ -2716,6 +2727,15 @@ _PG_EXPECTED_SCHEMA = {
             "snapshot": ("JSON", False, None),
         },
         "indexes": {"uq_favorite_user_key": (("user_id", "food_key"), True)},
+    },
+    "water_logs": {
+        "columns": {
+            "id": ("INTEGER", False, "<sequence>"),
+            "user_id": ("INTEGER", False, None),
+            "day": ("VARCHAR(10)", False, None),
+            "ml": ("INTEGER", False, "0"),
+        },
+        "indexes": {"uq_water_logs_user_day": (("user_id", "day"), True)},
     },
     "body_weights": {
         "columns": {

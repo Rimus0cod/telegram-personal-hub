@@ -55,6 +55,9 @@ services:
       db: {condition: service_healthy}
   backend:
     <<: *backend
+    env_file:
+      - path: ${VOICE_ENV_FILE:-${HOME:-.}/.config/telegram-personal-hub/voice.env}
+        required: false
     restart: unless-stopped
     mem_limit: 512m
     cpus: "1.0"

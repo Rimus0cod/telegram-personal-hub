@@ -1,9 +1,11 @@
 from datetime import date
+from typing import Literal
 import re
 import hashlib
 import json
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -22,10 +24,12 @@ from app.models.models import (
     SavedRecipe,
     User,
 )
+from app.services import voice_gemini
 from app.services.food_search import normalize_text, search_catalog as search_foods
 from app.services.off_filter import filter_off_products
 from app.services.voice_nutrition import (
     MAX_AUDIO_BYTES,
+    match_nutrition_items,
     parse_nutrition_text,
     transcribe_audio,
 )
@@ -749,26 +753,52 @@ def parse_text_meal(
     return parse_nutrition_text(db, user, payload.text, payload.lang)
 
 
+@router.get("/voice-options")
+def voice_options(user: User = Depends(current_user)) -> dict[str, bool]:
+    return {"gemini": voice_gemini.available()}
+
+
 @router.post("/voice-parse")
 async def voice_parse_meal(
     request: Request,
     lang: str = Query(default="ru", max_length=10),
+    speech_lang: Literal["auto", "uk", "ru", "en"] | None = None,
+    cloud: bool = False,
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ):
-    audio = await request.body()
+    audio = bytearray()
+    async for chunk in request.stream():
+        if len(audio) + len(chunk) > MAX_AUDIO_BYTES:
+            raise HTTPException(413, "Audio too large")
+        audio.extend(chunk)
     if not audio:
         raise HTTPException(400, "Empty audio body")
-    if len(audio) > MAX_AUDIO_BYTES:
-        raise HTTPException(413, "Audio too large")
-    transcript = transcribe_audio(
-        audio,
-        request.headers.get("content-type", "audio/webm"),
-        lang=lang,
-    )
+    # Release the auth read transaction during network I/O. SessionLocal is reusable.
+    await run_in_threadpool(db.close)
+    content_type = request.headers.get("content-type", "audio/webm")
+    recording = bytes(audio)
+    if cloud and voice_gemini.available() and await voice_gemini.within_budget(user.id):
+        extracted = await voice_gemini.extract(recording, content_type, speech_lang)
+        if extracted:
+            result = await run_in_threadpool(
+                match_nutrition_items, db, user, lang, extracted.transcript,
+                extracted.items, extracted.water_ml,
+            )
+            return {**result, "provider": "gemini"}
+
+    # Older clients supplied a single language for both speech and display.
+    if speech_lang is None:
+        hint = lang
+    elif speech_lang == "auto":
+        hint = None
+    else:
+        hint = speech_lang
+    transcript = await run_in_threadpool(transcribe_audio, recording, content_type, lang=hint)
     if not transcript:
-        return {"transcript": "", "meal_type": None, "water_ml": 0, "items": []}
-    return parse_nutrition_text(db, user, transcript, lang)
+        return {"transcript": "", "meal_type": None, "water_ml": 0, "items": [], "provider": "whisper"}
+    result = await run_in_threadpool(parse_nutrition_text, db, user, transcript, lang)
+    return {**result, "provider": "whisper"}
 
 
 @router.delete("/recipes/{recipe_id}", status_code=204)

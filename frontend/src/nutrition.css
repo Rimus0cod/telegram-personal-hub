@@ -653,6 +653,12 @@
   padding: 8px 16px calc(16px + var(--safe-bottom));
 }
 .voice-record-btn { width: 100%; min-height: 48px; }
+.voice-consent { display: flex; align-items: center; min-height: 40px; margin-block: -8px; gap: 7px; font-size: 12px; cursor: pointer; }
+.voice-consent input[type="checkbox"] { flex: none; width: 15px; height: 15px; min-height: 0; margin: 0; padding: 0; accent-color: var(--accent); }
+.voice-transcript button {
+  display: block; padding: 8px 0 0; border: 0; background: transparent;
+  color: var(--accent-strong); font-size: 13px; font-weight: 600;
+}
 .voice-record-btn.recording {
   background: var(--danger);
   color: #ffffff;

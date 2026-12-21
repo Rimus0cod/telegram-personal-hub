@@ -16,3 +16,5 @@ REDIS_URL = os.getenv("REDIS_URL", "")
 REDIS_TIMEOUT_SECONDS = float(os.getenv("REDIS_TIMEOUT_SECONDS", "0.25"))
 STT_URL = os.getenv("STT_URL", "").strip().rstrip("/")
 STT_TIMEOUT_SECONDS = float(os.getenv("STT_TIMEOUT_SECONDS", "30"))
+VOICE_GEMINI_ENABLED = os.getenv("VOICE_GEMINI_ENABLED", "0") == "1"
+VOICE_GEMINI_API_KEY = os.getenv("VOICE_GEMINI_API_KEY", "").strip()
