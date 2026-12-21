@@ -73,7 +73,7 @@ jobs:
           "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging"
           grep -F "package: name='ua.pp.telegramhub.gym.preview'" "$RUNNER_TEMP/badging"
           sha256sum "$apk"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: Personal-Hub-Preview-${{ github.run_number }}
           path: frontend/android/app/build/outputs/apk/preview/app-preview.apk
