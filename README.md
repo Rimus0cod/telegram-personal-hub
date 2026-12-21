@@ -6,13 +6,13 @@
 | --- | --- |
 | Сегодня | КБЖУ и остаток калорий, тренировка, вода, шаги на Android и вес |
 | Тренировки | Упражнения, шаблоны, расписание, подходы, таймер отдыха и история |
-| Питание | Дневник, каталог, штрихкоды, рецепты, избранное и статистика |
-| Прогресс | Динамика веса и тренировок |
+| Питание | Дневник, каталог, штрихкоды, голосовой ввод (Whisper и опциональный Gemini), вода, рецепты, избранное, цели КБЖУ и статистика |
+| Прогресс | Динамика веса, воды и тренировок |
 | Профиль | Цели, настройки, планировщик, дневник и инструменты Android |
 
-На «Сегодня» нажмите +250 или +500 мл, «…» для своего объёма или стрелку для отмены последней порции. Значок настроек возле воды открывает цели дня. Стартовые значения 2000 мл и 8000 шагов можно изменить. Это настройки интерфейса, а не медицинские рекомендации.
+На «Сегодня» нажмите +250 или +500 мл, «…» для своего объёма или стрелку для отмены последней порции. Значок настроек возле воды открывает цели дня. Стартовые значения 2200 мл и 8000 шагов можно изменить. Это настройки интерфейса, а не медицинские рекомендации.
 
-Записи воды и цели хранятся отдельно по аккаунтам на устройстве. Между Mini App и Android они не синхронизируются. Очистка данных приложения удалит эти записи. Шаги доступны после подключения Health Connect в профиле на Android 14 и новее. Их количество остаётся на телефоне.
+Записи воды и дневная цель по воде сохраняются на сервере и синхронизируются между Mini App и Android (на «Сегодня», в «Питании» и «Прогрессе»). Цель по шагам и счётчик шагов из Health Connect (Android 14 и новее, после подключения в профиле) хранятся локально на телефоне.
 
 ## Как получить APK
 
@@ -22,7 +22,7 @@
 
 ## Документация
 
-- [Устройство системы](docs/ARCHITECTURE.md) и [API](docs/API.md)
+- [Устройство системы](docs/ARCHITECTURE.md), [API](docs/API.md) и [бенчмарк голосового ввода](docs/VOICE_BENCHMARK.md)
 - [Развёртывание](docs/DEPLOYMENT.md), [миграции](docs/MIGRATIONS.md) и [восстановление](docs/BACKUP_RESTORE.md)
 - [Каталог продуктов и импорт](docs/CATALOG.md)
 - [Приоритеты](docs/ROADMAP.md), [выбор платформы](docs/PLATFORM_DECISION.md) и [историческая матрица функций](docs/ROADMAP_MATRIX.md)
@@ -38,7 +38,7 @@
    docker compose up --build
    ```
 
-   The one-shot `migrate` service applies Alembic before the backend starts. If migration fails, the backend is not started.
+   The one-shot `migrate` service applies Alembic before the backend starts. If migration fails, the backend is not started. The stack also runs a local `stt` service (`faster-whisper`) for voice nutrition; optional Google Gemini voice extraction is configured via a backend-only `VOICE_ENV_FILE` outside the checkout (see [architecture docs](docs/ARCHITECTURE.md)).
 
 3. Open `http://localhost:8080` to check the shell without authenticated data. To expose the Mini App with Cloudflare Tunnel, create a remotely-managed tunnel in Cloudflare, add a published application route from your public hostname to `http://frontend:80`, set `CLOUDFLARE_TUNNEL_TOKEN` and the matching `https://...` hostname as `WEBAPP_URL` in `.env`, then start the stack with:
 
@@ -62,7 +62,7 @@ alembic upgrade head
 uvicorn app.main:app --reload
 ```
 
-For local development, set `DATABASE_URL` (SQLite or PostgreSQL), `BOT_TOKEN`, and optionally `REDIS_URL`. Without `REDIS_URL`, rate limiting is disabled. Runtime dependencies are hash-locked in `requirements.txt`; `requirements-dev.txt` adds test tooling.
+For local development, set `DATABASE_URL` (SQLite or PostgreSQL), `BOT_TOKEN`, and optionally `REDIS_URL`, `STT_URL`, and (for optional cloud audio extraction) `VOICE_GEMINI_ENABLED` and `VOICE_GEMINI_API_KEY`. Without `REDIS_URL`, rate limiting is disabled. Runtime dependencies are hash-locked in `requirements.txt`; `requirements-dev.txt` adds test tooling.
 
 ### Frontend
 
@@ -84,7 +84,7 @@ python main.py  # export BOT_TOKEN and WEBAPP_URL first
 
 ## Verification
 
-Run `python -m pytest` in backend and `npm ci`, `npm run build`, `npm test` in frontend. Use disposable PostgreSQL and Redis services for integration tests. See [migration checks](docs/MIGRATIONS.md) and [Android tests](docs/ANDROID.md). GitHub Actions builds a preview on pushes to main, pull requests and manual runs. It has no production deployment credentials.
+Run `python -m pytest` in backend and `npm ci`, `npm run build`, `npm test` in frontend. Use disposable PostgreSQL and Redis services for integration tests (`TEST_POSTGRES_URL`, `TEST_POSTGRES_ADMIN_URL`, `TEST_REDIS_URL`). See [migration checks](docs/MIGRATIONS.md) and [Android tests](docs/ANDROID.md). On pushes to `main`, pull requests, and manual runs, GitHub Actions runs three parallel jobs: `frontend` (build, unit tests, `npm audit --audit-level=critical --omit=dev`), `android` (Preview APK, Gradle unit tests, signature/package check), and `backend` (`py_compile` for `bot/` and `stt/`, pytest against SQLite + PostgreSQL 16 + Redis 7, and `pg_restore` dump verification). It has no production deployment credentials.
 
 ## AI assistance
 
