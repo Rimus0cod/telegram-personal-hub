@@ -123,11 +123,13 @@ async def transcribe(
     request: Request,
     lang: str | None = Query(default=None, max_length=10),
 ):
-    body = await request.body()
-    if not body:
+    audio_buf = bytearray()
+    async for chunk in request.stream():
+        if len(audio_buf) + len(chunk) > MAX_AUDIO_BYTES:
+            raise HTTPException(413, "Audio too large")
+        audio_buf.extend(chunk)
+    if not audio_buf:
         raise HTTPException(400, "Empty audio body")
-    if len(body) > MAX_AUDIO_BYTES:
-        raise HTTPException(413, "Audio too large")
 
     lang_hint = (lang or "").strip().lower().split("-", 1)[0] or None
     if lang_hint not in {None, "ru", "uk", "en"}:
@@ -137,7 +139,7 @@ async def transcribe(
     tmp_path: str | None = None
     try:
         with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
-            tmp.write(body)
+            tmp.write(audio_buf)
             tmp_path = tmp.name
 
         audio = _decode_audio_with_ffmpeg(tmp_path)
@@ -156,9 +158,9 @@ async def transcribe(
         return {"text": text, "language": info.language}
     except HTTPException:
         raise
-    except Exception as exc:  # pragma: no cover - runtime codec/model errors
+    except Exception:  # pragma: no cover - runtime codec/model errors
         logger.exception("Transcription failed")
-        raise HTTPException(500, f"Transcription failed: {type(exc).__name__}") from None
+        raise HTTPException(500, "Transcription failed") from None
     finally:
         if tmp_path:
             try:
