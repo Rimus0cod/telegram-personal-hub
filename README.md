@@ -1,93 +1,111 @@
 # Personal Hub
 
-Личный трекер тренировок и питания для Android и Telegram Mini App. Оба клиента используют один аккаунт и общую базу. Бот открывает Mini App и подтверждает вход на Android.
+**Русский** · [English](README.en.md) · [Українська](README.uk.md)
 
-| Раздел | Что внутри |
-| --- | --- |
-| Сегодня | КБЖУ и остаток калорий, тренировка, вода, шаги на Android и вес |
-| Тренировки | Упражнения, шаблоны, расписание, подходы, таймер отдыха и история |
-| Питание | Дневник, каталог, штрихкоды, голосовой ввод (Whisper и опциональный Gemini), вода, рецепты, избранное, цели КБЖУ и статистика |
-| Прогресс | Динамика веса, воды и тренировок |
-| Профиль | Цели, настройки, планировщик, дневник и инструменты Android |
+Трекер тренировок, питания и дневной активности для **Telegram Mini App** и **Android**. Оба клиента работают с общим аккаунтом и единой базой; Telegram-бот открывает Mini App и подтверждает вход на Android.
 
-На «Сегодня» нажмите +250 или +500 мл, «…» для своего объёма или стрелку для отмены последней порции. Значок настроек возле воды открывает цели дня. Стартовые значения 2200 мл и 8000 шагов можно изменить. Это настройки интерфейса, а не медицинские рекомендации.
+## Разделы
 
-Записи воды и дневная цель по воде сохраняются на сервере и синхронизируются между Mini App и Android (на «Сегодня», в «Питании» и «Прогрессе»). Цель по шагам и счётчик шагов из Health Connect (Android 14 и новее, после подключения в профиле) хранятся локально на телефоне.
+| Вкладка    | Возможности                                                                 |
+| ---------- | --------------------------------------------------------------------------- |
+| Сегодня    | КБЖУ, тренировка дня, вода, вес, шаги Health Connect (Android 14+)          |
+| Тренировки | Упражнения, шаблоны, программы, таймер отдыха, офлайн-подходы, история      |
+| Питание    | Дневник, каталог, штрихкоды, рецепты, цели КБЖУ, голос (Whisper / Gemini)   |
+| Прогресс   | Графики веса, воды и тренировочного объёма                                  |
+| Профиль    | Темы, языки (RU/EN/UK), планировщик, Markdown-дневник, обновления APK       |
 
-## Как получить APK
+Основные вкладки переключаются по нижней панели и горизонтальным свайпом. Записи воды и дневная цель синхронизируются между Mini App и Android; шаги Health Connect хранятся локально на устройстве. Стартовые ориентиры (2200 мл воды, 8000 шагов) настраиваются в интерфейсе и не являются медицинскими рекомендациями.
 
-В [GitHub Actions](https://github.com/Rimus0cod/telegram-personal-hub/actions/workflows/ci.yml) откройте успешную сборку ветки main и скачайте архив **Personal-Hub-Preview** из Artifacts. Распакуйте app-preview.apk. У Preview отдельная установка, но после входа через Telegram данные аккаунта настоящие.
+## Архитектура
 
-Для обновления уже установленного Personal Hub используйте **Профиль → Обновления**. Ключ этой версии хранится у владельца. [Сборка и выпуск Android](docs/ANDROID.md).
+```mermaid
+flowchart LR
+  Clients["Telegram Mini App / Android APK"] --> Nginx["Nginx"]
+  Nginx --> Backend["FastAPI (/api/v1)"]
+  Bot["aiogram Bot"] --> Backend
+  Backend --> DB["PostgreSQL 16"]
+  Backend --> Redis["Redis 7"]
+  Backend --> STT["faster-whisper"]
+  Backend -. "опционально" .-> Gemini["Google Gemini API"]
+```
 
-## Документация
+| Компонент | Папка       | Стек                                                |
+| --------- | ----------- | --------------------------------------------------- |
+| Backend   | `backend/`  | FastAPI, SQLAlchemy 2, Alembic, PostgreSQL 16, Redis |
+| Frontend  | `frontend/` | React 18, TypeScript, Vite, Capacitor 7, Nginx      |
+| Bot       | `bot/`      | aiogram (Mini App, вход Android по PKCE)            |
+| STT       | `stt/`      | faster-whisper (опционально Gemini API)             |
 
-- [Устройство системы](docs/ARCHITECTURE.md), [API](docs/API.md) и [бенчмарк голосового ввода](docs/VOICE_BENCHMARK.md)
-- [Развёртывание](docs/DEPLOYMENT.md), [миграции](docs/MIGRATIONS.md) и [восстановление](docs/BACKUP_RESTORE.md)
-- [Каталог продуктов и импорт](docs/CATALOG.md)
-- [Приоритеты](docs/ROADMAP.md), [выбор платформы](docs/PLATFORM_DECISION.md) и [историческая матрица функций](docs/ROADMAP_MATRIX.md)
+## Android APK
 
-## Running locally
+- **Preview-сборка:** откройте успешный запуск ветки `main` в [GitHub Actions](https://github.com/Rimus0cod/telegram-personal-hub/actions/workflows/ci.yml) и скачайте артефакт **Personal-Hub-Preview** (`app-preview.apk`). У Preview отдельный `applicationId`, но после входа через Telegram используются настоящие данные аккаунта.
+- **Обновление установленного приложения:** через **Профиль → Обновления**. Подробности сборки и подписи — в [docs/ANDROID.md](docs/ANDROID.md).
+
+## Локальный запуск
 
 ### Docker Compose
 
-1. Copy `.env.example` to `.env` and set `BOT_TOKEN`, `POSTGRES_PASSWORD`, `WEBAPP_URL`, and an explicit `COMPOSE_PROJECT_NAME`.
-2. Start the stack:
+1. Скопируйте `.env.example` в `.env` и задайте `BOT_TOKEN`, `POSTGRES_PASSWORD`, `WEBAPP_URL` и явный `COMPOSE_PROJECT_NAME`.
+2. Запустите стек:
 
    ```bash
    docker compose up --build
    ```
 
-   The one-shot `migrate` service applies Alembic before the backend starts. If migration fails, the backend is not started. The stack also runs a local `stt` service (`faster-whisper`) for voice nutrition; optional Google Gemini voice extraction is configured via a backend-only `VOICE_ENV_FILE` outside the checkout (see [architecture docs](docs/ARCHITECTURE.md)).
+   Сервис `migrate` применяет `alembic upgrade head` до старта `backend`. Если миграция завершится с ошибкой, `backend` не запустится.
 
-3. Open `http://localhost:8080` to check the shell without authenticated data. To expose the Mini App with Cloudflare Tunnel, create a remotely-managed tunnel in Cloudflare, add a published application route from your public hostname to `http://frontend:80`, set `CLOUDFLARE_TUNNEL_TOKEN` and the matching `https://...` hostname as `WEBAPP_URL` in `.env`, then start the stack with:
+3. Откройте `http://localhost:8080` для проверки оболочки или запустите с Cloudflare Tunnel (`CLOUDFLARE_TUNNEL_TOKEN` + публичный `WEBAPP_URL`):
 
    ```bash
    docker compose --profile tunnel up --build -d
    ```
 
-   Set the same public URL as the bot's Mini App URL in BotFather. The tunnel token is a secret; keep it only in the deployment environment or ignored `.env` file. Cloudflare Tunnel makes an outbound connection from `cloudflared` to Cloudflare; the public hostname route is configured in the Cloudflare dashboard.
-4. Send `/start` to the bot and open the Mini App.
+<details>
+<summary>Запуск сервисов без Docker (Backend / Frontend / Bot)</summary>
 
-Set `COMPOSE_PROJECT_NAME` explicitly for each environment so image, container, and volume names are predictable. If it is omitted, Compose derives a name from the directory, which is not a safe way to manage production.
-
-### Backend
-
+**Backend:**
 ```bash
 cd backend
 python -m venv .venv
-# activate the virtual environment
 pip install -r requirements-dev.txt
 alembic upgrade head
 uvicorn app.main:app --reload
 ```
+Переменные окружения: `DATABASE_URL`, `BOT_TOKEN`, опционально `REDIS_URL`, `STT_URL`, `VOICE_GEMINI_ENABLED`, `VOICE_GEMINI_API_KEY`.
 
-For local development, set `DATABASE_URL` (SQLite or PostgreSQL), `BOT_TOKEN`, and optionally `REDIS_URL`, `STT_URL`, and (for optional cloud audio extraction) `VOICE_GEMINI_ENABLED` and `VOICE_GEMINI_API_KEY`. Without `REDIS_URL`, rate limiting is disabled. Runtime dependencies are hash-locked in `requirements.txt`; `requirements-dev.txt` adds test tooling.
-
-### Frontend
-
+**Frontend:**
 ```bash
 cd frontend
 npm ci
 npm run dev
 ```
+Для отдельного локального backend задайте `VITE_API_URL`.
 
-The frontend calls the API from its own origin. For separate local servers, set `VITE_API_URL` to a reachable backend URL. A plain browser preview is intentionally unauthenticated; use a Telegram launch or an HTTPS tunnel for the real Mini App flow.
-
-### Bot
-
+**Bot:**
 ```bash
 cd bot
 pip install -r requirements.txt
-python main.py  # export BOT_TOKEN and WEBAPP_URL first
+python main.py  # требуются BOT_TOKEN и WEBAPP_URL
 ```
 
-## Verification
+</details>
 
-Run `python -m pytest` in backend and `npm ci`, `npm run build`, `npm test` in frontend. Use disposable PostgreSQL and Redis services for integration tests (`TEST_POSTGRES_URL`, `TEST_POSTGRES_ADMIN_URL`, `TEST_REDIS_URL`). See [migration checks](docs/MIGRATIONS.md) and [Android tests](docs/ANDROID.md). On pushes to `main`, pull requests, and manual runs, GitHub Actions runs three parallel jobs: `frontend` (build, unit tests, `npm audit --audit-level=critical --omit=dev`), `android` (Preview APK, Gradle unit tests, signature/package check), and `backend` (`py_compile` for `bot/` and `stt/`, pytest against SQLite + PostgreSQL 16 + Redis 7, and `pg_restore` dump verification). It has no production deployment credentials.
+## Тестирование и CI
 
-## AI assistance
+```bash
+cd backend && python -m pytest
+cd frontend && npm run build && npm test
+```
 
-Codex assisted with the Android client, UI, tests, documentation and build automation.
+В [GitHub Actions](.github/workflows/ci.yml) на каждый push в `main`, pull request и ручной запуск выполняются 3 параллельных джоба:
 
-OpenCode with KIMI K3 was used for initial project analysis and auditing; it was not used to generate the application code. DeepSeek assisted with documentation, debugging, and implementation of selected functions in the Focus Timer, Weather, and Nutrition/КБЖУ areas. The specific assisted implementations are marked with concise comments in the source. AI use is disclosed in accordance with CS50's final-project policy.
+- `frontend` — сборка TypeScript + Vite, unit-тесты Vitest, `npm audit --audit-level=high --omit=dev`
+- `android` — unit-тесты Gradle, сборка Preview APK, проверка подписи и `applicationId`
+- `backend` — `py_compile` для `bot/` и `stt/`, pytest против SQLite, PostgreSQL 16 и Redis 7, проверка `pg_dump` / `pg_restore`
+
+## Документация
+
+- Система и API: [ARCHITECTURE.md](docs/ARCHITECTURE.md), [API.md](docs/API.md), [VOICE_BENCHMARK.md](docs/VOICE_BENCHMARK.md)
+- Развёртывание и БД: [DEPLOYMENT.md](docs/DEPLOYMENT.md), [MIGRATIONS.md](docs/MIGRATIONS.md), [BACKUP_RESTORE.md](docs/BACKUP_RESTORE.md)
+- Android и каталог продуктов: [ANDROID.md](docs/ANDROID.md), [CATALOG.md](docs/CATALOG.md)
+- Планы и решения: [ROADMAP.md](docs/ROADMAP.md), [PLATFORM_DECISION.md](docs/PLATFORM_DECISION.md), [ROADMAP_MATRIX.md](docs/ROADMAP_MATRIX.md)
