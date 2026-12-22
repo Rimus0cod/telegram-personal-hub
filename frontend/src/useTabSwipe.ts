@@ -1,4 +1,4 @@
-import { useRef, type TouchEvent } from 'react';
+import { useRef, type RefObject, type TouchEvent } from 'react';
 
 export type SwipeDirection = 'left' | 'right';
 
@@ -6,6 +6,7 @@ interface UseTabSwipeOptions<T extends string> {
   tabs: ReadonlyArray<T>;
   current: T;
   enabled: boolean;
+  stageRef?: RefObject<HTMLElement | null>;
   onSelect: (next: T, direction: SwipeDirection) => void;
 }
 
@@ -23,11 +24,20 @@ const LOCK_THRESHOLD_PX = 10;
 const TRIGGER_DISTANCE_PX = 56;
 const FLICK_MIN_DISTANCE_PX = 30;
 const FLICK_MIN_VELOCITY = 0.35;
+const MAX_DRAG_PX = 140;
+const MAX_RUBBER_PX = 34;
+const SPRING_BACK_MS = 220;
 
 const OVERLAY_SELECTOR =
   '.sheet-backdrop, .note-reader-backdrop, .workout-confirm-backdrop, .dialog-backdrop, .custom-select-backdrop, dialog[open]';
 const INTERACTIVE_SELECTOR =
   'input, textarea, select, [contenteditable="true"], [role="slider"], [data-no-tab-swipe]';
+
+function prefersReducedMotion(): boolean {
+  return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+    ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    : false;
+}
 
 function hasScrollableHorizontalAncestor(
   target: EventTarget | null,
@@ -48,16 +58,75 @@ function hasScrollableHorizontalAncestor(
   return false;
 }
 
+function clearStageStyle(el: HTMLElement | null) {
+  if (!el) return;
+  el.style.transform = '';
+  el.style.opacity = '';
+  el.style.transition = '';
+  el.style.willChange = '';
+}
+
 export function useTabSwipe<T extends string>({
   tabs,
   current,
   enabled,
+  stageRef,
   onSelect,
 }: UseTabSwipeOptions<T>) {
   const gestureRef = useRef<GestureState | null>(null);
+  const resetTimerRef = useRef<number | null>(null);
+
+  const cancelResetTimer = () => {
+    if (resetTimerRef.current !== null) {
+      window.clearTimeout(resetTimerRef.current);
+      resetTimerRef.current = null;
+    }
+  };
 
   const reset = () => {
     gestureRef.current = null;
+  };
+
+  const springBack = () => {
+    const el = stageRef?.current ?? null;
+    if (!el || prefersReducedMotion()) {
+      clearStageStyle(el);
+      return;
+    }
+    el.style.transition = `transform ${SPRING_BACK_MS}ms cubic-bezier(0.22, 1, 0.36, 1), opacity ${SPRING_BACK_MS}ms cubic-bezier(0.22, 1, 0.36, 1)`;
+    el.style.transform = 'translate3d(0, 0, 0)';
+    el.style.opacity = '1';
+    cancelResetTimer();
+    resetTimerRef.current = window.setTimeout(() => {
+      resetTimerRef.current = null;
+      clearStageStyle(el);
+    }, SPRING_BACK_MS + 30);
+  };
+
+  const applyDrag = (dx: number) => {
+    const el = stageRef?.current ?? null;
+    if (!el || prefersReducedMotion()) return;
+
+    const idx = tabs.indexOf(current);
+    const atStart = idx <= 0 && dx > 0;
+    const atEnd = idx >= tabs.length - 1 && dx < 0;
+
+    let offset: number;
+    let opacity = 1;
+    if (atStart || atEnd) {
+      // Rubber-band resistance at the first/last tab.
+      offset = Math.sign(dx) * Math.min(MAX_RUBBER_PX, Math.abs(dx) * 0.22);
+      opacity = 1 - Math.min(0.08, Math.abs(offset) / 400);
+    } else {
+      offset = Math.sign(dx) * Math.min(MAX_DRAG_PX, Math.abs(dx) * 0.78);
+      opacity = 1 - Math.min(0.35, Math.abs(offset) / 300);
+    }
+
+    cancelResetTimer();
+    el.style.willChange = 'transform, opacity';
+    el.style.transition = 'none';
+    el.style.transform = `translate3d(${offset.toFixed(1)}px, 0, 0)`;
+    el.style.opacity = opacity.toFixed(3);
   };
 
   const onTouchStart = (event: TouchEvent<HTMLElement>) => {
@@ -84,6 +153,7 @@ export function useTabSwipe<T extends string>({
       return;
     }
 
+    cancelResetTimer();
     gestureRef.current = {
       startX: touch.clientX,
       startY: touch.clientY,
@@ -97,7 +167,10 @@ export function useTabSwipe<T extends string>({
   const onTouchMove = (event: TouchEvent<HTMLElement>) => {
     const state = gestureRef.current;
     if (!state || event.touches.length !== 1) {
-      if (event.touches.length !== 1) reset();
+      if (event.touches.length !== 1) {
+        if (state?.locked === 'horizontal') springBack();
+        reset();
+      }
       return;
     }
     const touch = event.touches[0];
@@ -116,6 +189,10 @@ export function useTabSwipe<T extends string>({
         }
       }
     }
+
+    if (state.locked === 'horizontal') {
+      applyDrag(dx);
+    }
   };
 
   const onTouchEnd = () => {
@@ -124,25 +201,35 @@ export function useTabSwipe<T extends string>({
     if (!state || state.locked !== 'horizontal' || !enabled) return;
 
     const idx = tabs.indexOf(current);
-    if (idx < 0) return;
+    if (idx < 0) {
+      springBack();
+      return;
+    }
 
     const dx = state.lastX - state.startX;
     const dt = Math.max(1, performance.now() - state.startTime);
     const velocity = Math.abs(dx) / dt;
 
     if (Math.abs(dx) < TRIGGER_DISTANCE_PX && !(Math.abs(dx) >= FLICK_MIN_DISTANCE_PX && velocity >= FLICK_MIN_VELOCITY)) {
+      springBack();
       return;
     }
 
     if (dx < 0 && idx < tabs.length - 1) {
+      clearStageStyle(stageRef?.current ?? null);
       onSelect(tabs[idx + 1], 'left');
     } else if (dx > 0 && idx > 0) {
+      clearStageStyle(stageRef?.current ?? null);
       onSelect(tabs[idx - 1], 'right');
+    } else {
+      springBack();
     }
   };
 
   const onTouchCancel = () => {
+    const wasHorizontal = gestureRef.current?.locked === 'horizontal';
     reset();
+    if (wasHorizontal) springBack();
   };
 
   return { onTouchStart, onTouchMove, onTouchEnd, onTouchCancel };

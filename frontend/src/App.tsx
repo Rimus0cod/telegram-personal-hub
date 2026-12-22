@@ -81,7 +81,8 @@ export default function App(){
  const { t, language, setLanguage, formatDate, formatNumber } = useI18n();
  const { preference: themePref, setPreference: setThemePref } = useThemePreference();
  const { enabled: voiceAiEnabled, setEnabled: setVoiceAiEnabled } = useVoiceAiPreference();
- const [tab,setTab]=useState<Tab>('home'),[swipeAnim,setSwipeAnim]=useState<SwipeDirection|null>(null),[draft,setDraft]=useState(''),[noteContent,setNoteContent]=useState(''),[editingNote,setEditingNote]=useState<Entry|null>(null),[viewingNote,setViewingNote]=useState<Entry|null>(null),[searchText,setSearchText]=useState(''),[query,setQuery]=useState(''),[notice,setNotice]=useState('');
+ const [tab,setTab]=useState<Tab>('home'),[swipeAnim,setSwipeAnim]=useState<{dir:SwipeDirection;seq:number}|null>(null),[draft,setDraft]=useState(''),[noteContent,setNoteContent]=useState(''),[editingNote,setEditingNote]=useState<Entry|null>(null),[viewingNote,setViewingNote]=useState<Entry|null>(null),[searchText,setSearchText]=useState(''),[query,setQuery]=useState(''),[notice,setNotice]=useState('');
+ const stageRef=useRef<HTMLDivElement>(null);
  useEffect(()=>{
    const rememberHeight=()=>{
      document.documentElement.style.setProperty('--before-ime',window.innerHeight+'px');
@@ -99,8 +100,14 @@ export default function App(){
  const [selectedDay,setSelectedDay]=useState<string|null>(null);
  const [fromPlan,setFromPlan]=useState(false);
  const day=useLocalDay();
- function go(next:Tab,swipeDir:SwipeDirection|null=null){
-   setSwipeAnim(swipeDir);
+ function go(next:Tab,swipeDir?:SwipeDirection|null){
+   let dir:SwipeDirection|null=swipeDir??null;
+   if(swipeDir===undefined&&next!==tab){
+     const fromIdx=SWIPE_TABS.indexOf(tab==='tasks'||tab==='notes'?'profile':tab);
+     const toIdx=SWIPE_TABS.indexOf(next);
+     if(fromIdx>=0&&toIdx>=0)dir=toIdx>fromIdx?'left':'right';
+   }
+   setSwipeAnim(dir?prev=>({dir,seq:(prev?.seq??0)+1}):null);
    setNotice(''); setPreview(false); setOpenGoals(false); setViewingNote(null); setDeleteEntry(null); setSelectedDay(null);
    setFromPlan(false); setNoteComposerOpen(false); setTab(next); window.scrollTo(0,0);
  }
@@ -254,6 +261,7 @@ export default function App(){
  const tabSwipe=useTabSwipe({
   tabs:SWIPE_TABS,
   current:tab,
+  stageRef,
   enabled:!inWorkoutFullscreen&&!viewingNote&&!deleteEntry&&!noteComposerOpen&&!showDiagnostics&&SWIPE_TABS.includes(tab),
   onSelect:(next,dir)=>go(next,dir),
  });
@@ -265,7 +273,7 @@ export default function App(){
    <h1>{t(TAB_TITLES[tab])}</h1>
    {tab==='home'&&<span className="hub-date">{formatDate(new Date(day+'T12:00:00'),{weekday:'short',day:'numeric',month:'long'})}</span>}
  </header>}
- <div className={swipeAnim?`tab-stage tab-stage-${swipeAnim}`:'tab-stage'} onAnimationEnd={()=>setSwipeAnim(null)}>
+ <div ref={stageRef} className={swipeAnim?`tab-stage tab-stage-${swipeAnim.dir}`:'tab-stage'} onAnimationEnd={e=>{if(e.target===e.currentTarget)setSwipeAnim(null)}}>
  {!authToken&&<section className="card warning">{t('Откройте приложение через Telegram-бота, чтобы войти и сохранять свои данные. В обычном браузере Telegram не передаёт данные безопасного входа.')}</section>}
  {authExpired&&<section className="card warning" role="alert">{t('Сессия Telegram истекла. Откройте приложение заново через бота.')}</section>}
  {notice&&<button className="notice" onClick={()=>setNotice('')}>{notice} <span>×</span></button>}

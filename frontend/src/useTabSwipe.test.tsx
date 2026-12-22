@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { useRef } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { useTabSwipe, type SwipeDirection } from './useTabSwipe';
@@ -17,10 +18,13 @@ function Harness({
   onSelect: (next: Tab, direction: SwipeDirection) => void;
   children?: React.ReactNode;
 }) {
-  const swipe = useTabSwipe({ tabs: TABS, current, enabled, onSelect });
+  const stageRef = useRef<HTMLDivElement>(null);
+  const swipe = useTabSwipe({ tabs: TABS, current, enabled, stageRef, onSelect });
   return (
     <main data-testid="swipe-area" {...swipe}>
-      {children}
+      <div ref={stageRef} data-testid="stage">
+        {children}
+      </div>
     </main>
   );
 }
