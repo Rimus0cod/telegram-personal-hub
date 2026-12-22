@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 import threading
 import time
@@ -15,8 +16,10 @@ from app.core.config import STT_TIMEOUT_SECONDS, STT_URL
 from app.services.voice_gemini import FoodMention
 from app.models.models import CatalogItem, MealEntry, PersonalFood, User
 
+logger = logging.getLogger(__name__)
+
 MAX_AUDIO_BYTES = 1_500_000
-CATALOG_CACHE_TTL_SECONDS = 600.0
+CATALOG_CACHE_TTL_SECONDS = 86400.0
 
 _MEAL_SECTION_RE = re.compile(
     r"(?:^|(?<=[\s,;.!?]))"
@@ -216,6 +219,7 @@ class _CatalogCacheEntry:
 
 
 _catalog_cache_lock = threading.Lock()
+_catalog_build_locks: dict[tuple[int, str], threading.Lock] = {}
 _catalog_cache: dict[tuple[int, str], _CatalogCacheEntry] = {}
 
 
@@ -515,53 +519,83 @@ def _get_shared_catalog_cache(db: Session, lang: str) -> _CatalogCacheEntry:
         cached = _catalog_cache.get(cache_key)
         if cached is not None and cached.expires_at > now:
             return cached
+        build_lock = _catalog_build_locks.setdefault(cache_key, threading.Lock())
 
-    # Load all active catalog items with translations & aliases in 3 SQL queries
-    # (avoids N+1 lazy-loading across 13,000+ rows).
-    catalog_rows = (
-        db.query(CatalogItem)
-        .options(
-            selectinload(CatalogItem.translations),
-            selectinload(CatalogItem.aliases),
-        )
-        .filter(CatalogItem.is_active.is_(True))
-        .all()
-    )
-    candidates_list: list[_Candidate] = []
-    temp_index: dict[str, set[int]] = {}
-    for row in catalog_rows:
-        display = _choose_catalog_display(row, lang_key)
-        texts = [display, row.name, row.name_ru or "", row.name_uk or "", row.name_original or ""]
-        texts.extend(t.name for t in (row.translations or ()) if t.name)
-        texts.extend(a.alias for a in (row.aliases or ()) if a.alias)
-        tokenized = _build_tokenized_texts(texts)
-        if not tokenized:
-            continue
-        idx = len(candidates_list)
-        candidates_list.append(
-            _Candidate(
-                name=display,
-                tokenized_texts=tokenized,
-                kcal=float(row.kcal or 0),
-                protein=None if row.protein is None else float(row.protein),
-                carbs=None if row.carbs is None else float(row.carbs),
-                fat=None if row.fat is None else float(row.fat),
-                serving_size=float(row.serving_size or 100),
-                source="catalog",
+    with build_lock:
+        now = time.monotonic()
+        with _catalog_cache_lock:
+            cached = _catalog_cache.get(cache_key)
+            if cached is not None and cached.expires_at > now:
+                return cached
+
+        # Load all active catalog items with translations & aliases in 3 SQL queries
+        # (avoids N+1 lazy-loading across 30,000+ rows).
+        t0 = time.perf_counter()
+        catalog_rows = (
+            db.query(CatalogItem)
+            .options(
+                selectinload(CatalogItem.translations),
+                selectinload(CatalogItem.aliases),
             )
+            .filter(CatalogItem.is_active.is_(True))
+            .all()
         )
-        for entry in tokenized:
-            for tok in entry.tokens:
-                temp_index.setdefault(_index_key(tok), set()).add(idx)
+        candidates_list: list[_Candidate] = []
+        temp_index: dict[str, set[int]] = {}
+        for row in catalog_rows:
+            display = _choose_catalog_display(row, lang_key)
+            texts = [display, row.name, row.name_ru or "", row.name_uk or "", row.name_original or ""]
+            texts.extend(t.name for t in (row.translations or ()) if t.name)
+            texts.extend(a.alias for a in (row.aliases or ()) if a.alias)
+            tokenized = _build_tokenized_texts(texts)
+            if not tokenized:
+                continue
+            idx = len(candidates_list)
+            candidates_list.append(
+                _Candidate(
+                    name=display,
+                    tokenized_texts=tokenized,
+                    kcal=float(row.kcal or 0),
+                    protein=None if row.protein is None else float(row.protein),
+                    carbs=None if row.carbs is None else float(row.carbs),
+                    fat=None if row.fat is None else float(row.fat),
+                    serving_size=float(row.serving_size or 100),
+                    source="catalog",
+                )
+            )
+            for entry in tokenized:
+                for tok in entry.tokens:
+                    temp_index.setdefault(_index_key(tok), set()).add(idx)
 
-    entry = _CatalogCacheEntry(
-        expires_at=time.monotonic() + CATALOG_CACHE_TTL_SECONDS,
-        candidates=tuple(candidates_list),
-        token_index={k: tuple(sorted(v)) for k, v in temp_index.items()},
-    )
+        built = _CatalogCacheEntry(
+            expires_at=time.monotonic() + CATALOG_CACHE_TTL_SECONDS,
+            candidates=tuple(candidates_list),
+            token_index={k: tuple(sorted(v)) for k, v in temp_index.items()},
+        )
+        with _catalog_cache_lock:
+            _catalog_cache[cache_key] = built
+        logger.info(
+            "catalog_cache_built lang=%s rows=%d ms=%.0f",
+            lang_key, len(built.candidates), (time.perf_counter() - t0) * 1000,
+        )
+        return built
+
+
+def warm_catalog_cache_for_bind(bind, lang: str = "ru") -> None:
+    """Ensure the shared catalog cache is warm for ``bind`` and ``lang``."""
+    lang_key = "uk" if lang.startswith("uk") else ("ru" if lang.startswith("ru") else "en")
+    cache_key = (id(bind), lang_key)
     with _catalog_cache_lock:
-        _catalog_cache[cache_key] = entry
-    return entry
+        cached = _catalog_cache.get(cache_key)
+        if cached is not None and cached.expires_at > time.monotonic():
+            return
+    session = Session(bind=bind)
+    try:
+        _get_shared_catalog_cache(session, lang_key)
+    except Exception as exc:
+        logger.warning("catalog_cache_warmup_failed lang=%s (%s)", lang_key, type(exc).__name__)
+    finally:
+        session.close()
 
 
 def _load_user_candidates(db: Session, user: User) -> list[_Candidate]:

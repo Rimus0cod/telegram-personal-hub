@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { I18nProvider } from './i18n-provider';
 import Nutrition from './Nutrition';
+import { loadVoiceAiPreference, saveVoiceAiPreference } from './voiceAiPreference';
 import type { RequestOptions } from './api/client';
 
 vi.mock('./native/nativeUtils', () => ({
@@ -13,7 +14,10 @@ vi.mock('./native/nativeUtils', () => ({
   cancelAudioRecordNative: async () => {},
 }));
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  window.localStorage.clear();
+});
 
 function openVoice(enabled = true) {
   const request = vi.fn(async (path: string, options?: RequestOptions) => {
@@ -37,37 +41,46 @@ async function record() {
   await screen.findByText('Два банана');
 }
 
-it('keeps audio local by default and lets the user correct text without recording again', async () => {
+it('uses Gemini by default without a checkbox in the voice sheet and keeps it enabled after retry', async () => {
   const request = openVoice();
-  const consent = await screen.findByRole('checkbox', { name: /Распознавание текста с помощью ИИ/ });
-  expect((consent as HTMLInputElement).checked).toBe(false);
+  expect(await screen.findByText('Аудио получит Google Gemini')).toBeTruthy();
+  expect(screen.queryByRole('checkbox', { name: /Распознавание текста с помощью ИИ/ })).toBeNull();
   expect(screen.queryByLabelText('Язык речи')).toBeNull();
-  expect(consent.closest('label')).toBe(document.querySelector('.voice-sheet-body')?.lastElementChild);
   await record();
   const calls = () => request.mock.calls.filter(([path]) => path.startsWith('/nutrition/voice-parse'));
-  expect(calls()[0][0]).toBe('/nutrition/voice-parse?lang=ru&speech_lang=ru');
+  expect(calls()[0][0]).toBe('/nutrition/voice-parse?lang=ru&speech_lang=ru&cloud=true');
+  expect(screen.getByText(/Gemini недоступен/)).toBeTruthy();
+
   fireEvent.click(screen.getByText('Исправить текст'));
   const field = screen.getByDisplayValue('Два банана');
   fireEvent.change(field, { target: { value: 'Дві груші' } });
   fireEvent.click(screen.getByText('Разобрать'));
   await screen.findByText('Дві груші');
+  expect(screen.getByText('Голос или текст · локально на сервере')).toBeTruthy();
   expect(calls()).toHaveLength(1);
   expect(request.mock.calls.some(([path]) => path === '/nutrition')).toBe(false);
-});
 
-it('sends consent for one recording only and indicates fallback', async () => {
-  const request = openVoice();
-  fireEvent.click(await screen.findByRole('checkbox', { name: /Распознавание текста с помощью ИИ/ }));
-  expect(screen.getByText("Аудио получит Google Gemini")).toBeTruthy();
-  await record();
-  expect(request.mock.calls.some(([path]) => path.endsWith('speech_lang=ru&cloud=true'))).toBe(true);
-  expect(screen.getByText(/Gemini недоступен/)).toBeTruthy();
   fireEvent.click(screen.getByText('Заново'));
-  expect((screen.getByRole('checkbox', { name: /Распознавание текста с помощью ИИ/ }) as HTMLInputElement).checked).toBe(false);
+  expect(loadVoiceAiPreference()).toBe(true);
+  expect(await screen.findByText('Аудио получит Google Gemini')).toBeTruthy();
 });
 
-it('hides the cloud option when the server has disabled it', async () => {
+it('stays local when AI preference is disabled in settings', async () => {
+  saveVoiceAiPreference(false);
+  const request = openVoice();
+  await waitFor(() => expect(request).toHaveBeenCalledWith('/nutrition/voice-options'));
+  expect(screen.getByText('Голос или текст · локально на сервере')).toBeTruthy();
+  expect(screen.queryByRole('checkbox', { name: /Распознавание текста с помощью ИИ/ })).toBeNull();
+  await record();
+  const calls = () => request.mock.calls.filter(([path]) => path.startsWith('/nutrition/voice-parse'));
+  expect(calls()[0][0]).toBe('/nutrition/voice-parse?lang=ru&speech_lang=ru');
+});
+
+it('stays local when the server disables Gemini even if preference is enabled', async () => {
   const request = openVoice(false);
   await waitFor(() => expect(request).toHaveBeenCalledWith('/nutrition/voice-options'));
-  expect(screen.queryByRole('checkbox', { name: /Распознавание текста с помощью ИИ/ })).toBeNull();
+  expect(screen.getByText('Голос или текст · локально на сервере')).toBeTruthy();
+  await record();
+  const calls = () => request.mock.calls.filter(([path]) => path.startsWith('/nutrition/voice-parse'));
+  expect(calls()[0][0]).toBe('/nutrition/voice-parse?lang=ru&speech_lang=ru');
 });

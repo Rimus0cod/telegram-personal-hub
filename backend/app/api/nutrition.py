@@ -1,10 +1,13 @@
+import asyncio
 from datetime import date
-from typing import Literal
-import re
 import hashlib
 import json
+import logging
+import re
+import time
+from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
@@ -32,8 +35,10 @@ from app.services.voice_nutrition import (
     match_nutrition_items,
     parse_nutrition_text,
     transcribe_audio,
+    warm_catalog_cache_for_bind,
 )
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/nutrition", tags=["nutrition"])
 
 
@@ -754,7 +759,13 @@ def parse_text_meal(
 
 
 @router.get("/voice-options")
-def voice_options(user: User = Depends(current_user)) -> dict[str, bool]:
+def voice_options(
+    background_tasks: BackgroundTasks,
+    lang: str = Query(default="ru", max_length=10),
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict[str, bool]:
+    background_tasks.add_task(warm_catalog_cache_for_bind, db.get_bind(), lang)
     return {"gemini": voice_gemini.available()}
 
 
@@ -767,6 +778,7 @@ async def voice_parse_meal(
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ):
+    t0 = time.perf_counter()
     audio = bytearray()
     async for chunk in request.stream():
         if len(audio) + len(chunk) > MAX_AUDIO_BYTES:
@@ -774,16 +786,29 @@ async def voice_parse_meal(
         audio.extend(chunk)
     if not audio:
         raise HTTPException(400, "Empty audio body")
+    bind = db.get_bind()
     # Release the auth read transaction during network I/O. SessionLocal is reusable.
     await run_in_threadpool(db.close)
     content_type = request.headers.get("content-type", "audio/webm")
     recording = bytes(audio)
+    gemini_ms = 0.0
     if cloud and voice_gemini.available() and await voice_gemini.within_budget(user.id):
-        extracted = await voice_gemini.extract(recording, content_type, speech_lang)
+        t_gemini = time.perf_counter()
+        extracted, _ = await asyncio.gather(
+            voice_gemini.extract(recording, content_type, speech_lang),
+            run_in_threadpool(warm_catalog_cache_for_bind, bind, lang),
+        )
+        gemini_ms = (time.perf_counter() - t_gemini) * 1000
         if extracted:
+            t_match = time.perf_counter()
             result = await run_in_threadpool(
                 match_nutrition_items, db, user, lang, extracted.transcript,
                 extracted.items, extracted.water_ml,
+            )
+            match_ms = (time.perf_counter() - t_match) * 1000
+            logger.info(
+                "voice_parse provider=gemini audio_bytes=%d gemini_ms=%.0f match_ms=%.0f total_ms=%.0f",
+                len(recording), gemini_ms, match_ms, (time.perf_counter() - t0) * 1000,
             )
             return {**result, "provider": "gemini"}
 
@@ -794,10 +819,22 @@ async def voice_parse_meal(
         hint = None
     else:
         hint = speech_lang
+    t_stt = time.perf_counter()
     transcript = await run_in_threadpool(transcribe_audio, recording, content_type, lang=hint)
+    stt_ms = (time.perf_counter() - t_stt) * 1000
     if not transcript:
+        logger.info(
+            "voice_parse provider=whisper empty=1 audio_bytes=%d gemini_ms=%.0f stt_ms=%.0f total_ms=%.0f",
+            len(recording), gemini_ms, stt_ms, (time.perf_counter() - t0) * 1000,
+        )
         return {"transcript": "", "meal_type": None, "water_ml": 0, "items": [], "provider": "whisper"}
+    t_match = time.perf_counter()
     result = await run_in_threadpool(parse_nutrition_text, db, user, transcript, lang)
+    match_ms = (time.perf_counter() - t_match) * 1000
+    logger.info(
+        "voice_parse provider=whisper audio_bytes=%d gemini_ms=%.0f stt_ms=%.0f match_ms=%.0f total_ms=%.0f",
+        len(recording), gemini_ms, stt_ms, match_ms, (time.perf_counter() - t0) * 1000,
+    )
     return {**result, "provider": "whisper"}
 
 

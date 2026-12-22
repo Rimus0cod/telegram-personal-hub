@@ -16,8 +16,10 @@ import { localizeIngredientUnits } from './diary-units';
 import { parseNutrient } from './nutrient-parse';
 import { scaleFoodNutrition } from './nutrition-serving';
 import PromptDialog from './PromptDialog';
+import CustomSelect from './CustomSelect';
 import { buildCsv } from './csv';
 import { upsertWaterCache, type WaterRow } from './api/waterCache';
+import { useVoiceAiPreference } from './voiceAiPreference';
 import {
   cancelAudioRecordNative,
   canUseNativeAudioRecord,
@@ -101,14 +103,16 @@ export default function Nutrition({request,initData,setNotice,widgetLink,openGoa
   const [voiceBusy,setVoiceBusy]=useState(false);
   const [voiceError,setVoiceError]=useState('');
   const [voiceTextInput,setVoiceTextInput]=useState('');
-  const [cloudConsent,setCloudConsent]=useState(false);
+  const { enabled: voiceAiEnabled } = useVoiceAiPreference();
   const [voiceProvider,setVoiceProvider]=useState<'gemini'|'fallback'|'local'>('local');
   const voiceRequest=useRef<AbortController|null>(null);
   const voiceOptions=useQuery({
-   queryKey:['nutrition-voice-options'], enabled:voiceSheetOpen&&!!initData, retry:false,
+   queryKey:['nutrition-voice-options'], enabled:voiceSheetOpen&&!!initData, retry:false, staleTime:5*60_000,
    queryFn:()=>request('/nutrition/voice-options') as Promise<{gemini:boolean}>,
   });
-  const useCloud=voiceOptions.data?.gemini===true&&cloudConsent;
+  const useCloud=voiceOptions.data?.gemini===true&&voiceAiEnabled;
+  const useCloudRef=useRef(useCloud);
+  useCloudRef.current=useCloud;
   const [parsedResult,setParsedResult]=useState<ParsedResult|null>(null);
   const [parsedMealType,setParsedMealType]=useState('lunch');
   const [parsedWaterChecked,setParsedWaterChecked]=useState(true);
@@ -303,12 +307,12 @@ export default function Nutrition({request,initData,setNotice,widgetLink,openGoa
  async function uploadVoiceBlob(blob:Blob){
   const signal=voiceRequest.current?.signal;
   if(!signal||signal.aborted)return;
-  setCloudConsent(false);
   if(!blob.size){setVoiceBusy(false);setVoiceError(t('Ничего не распознано. Попробуйте сказать чётче.'));return}
   setVoiceBusy(true);setVoiceError('');
+  const sendCloud=useCloudRef.current;
   try{
    const params=new URLSearchParams({lang:uiLanguage,speech_lang:uiLanguage});
-   if(useCloud)params.set('cloud','true');
+   if(sendCloud)params.set('cloud','true');
    const data=await request(`/nutrition/voice-parse?${params}`,{
     method:'POST',
     signal,
@@ -317,7 +321,7 @@ export default function Nutrition({request,initData,setNotice,widgetLink,openGoa
     timeoutMs:45_000,
    });
    if(signal.aborted)return;
-   setVoiceProvider(data.provider==='gemini'?'gemini':useCloud?'fallback':'local');
+   setVoiceProvider(data.provider==='gemini'?'gemini':sendCloud?'fallback':'local');
    applyParsedPayload(data);
   }catch(e:any){
    if(!signal.aborted)setVoiceError(friendlyError(e,t)||t('Не удалось разобрать фразу. Попробуйте ещё раз.'));
@@ -325,7 +329,6 @@ export default function Nutrition({request,initData,setNotice,widgetLink,openGoa
  }
  function closeVoiceSheet(){
   voiceRequest.current?.abort();
-  setCloudConsent(false);
   setVoiceProvider('local');
   setVoiceTextInput('');
   if(nativeRecordingRef.current){
@@ -344,7 +347,6 @@ export default function Nutrition({request,initData,setNotice,widgetLink,openGoa
   if(!text||voiceBusy||voiceRecording)return;
   voiceRequest.current=new AbortController();
   const {signal}=voiceRequest.current;
-  setCloudConsent(false);
   setVoiceProvider('local');
   setVoiceBusy(true);setVoiceError('');
   try{
@@ -495,9 +497,12 @@ export default function Nutrition({request,initData,setNotice,widgetLink,openGoa
   stopMediaTracks();
  },[]);
  function getVoiceStatus(){
-  if(parsedResult&&voiceProvider==='fallback')return t('Gemini недоступен. Запись распознал Whisper.');
+  if(parsedResult){
+   if(voiceProvider==='fallback')return t('Gemini недоступен. Запись распознал Whisper.');
+   if(voiceProvider==='gemini')return 'Google Gemini';
+   return t('Голос или текст · локально на сервере');
+  }
   if(useCloud)return t('Аудио получит Google Gemini');
-  if(parsedResult&&voiceProvider==='gemini')return 'Google Gemini';
   return t('Голос или текст · локально на сервере');
  }
  const voiceStatus=getVoiceStatus();
@@ -567,8 +572,8 @@ export default function Nutrition({request,initData,setNotice,widgetLink,openGoa
       <label>{t('Вес, кг')}<input type="number" min="30" max="250" step="0.1" value={bodyWeight} onChange={e=>setBodyWeight(e.target.value)}/></label>
      </div>
      <div className="auto-goals-selects">
-      <label>{t('Активность')}<select value={bodyActivity} onChange={e=>setBodyActivity(e.target.value as ActivityLevel)}><option value="sedentary">{t('Минимальная')}</option><option value="light">{t('Лёгкая')}</option><option value="moderate">{t('Средняя')}</option><option value="active">{t('Высокая')}</option></select></label>
-      <label>{t('Цель')}<select value={bodyGoal} onChange={e=>setBodyGoal(e.target.value as NutritionGoal)}><option value="lose">{t('Похудение')}</option><option value="recomp">{t('Рекомпозиция')}</option><option value="maintain">{t('Поддержание')}</option><option value="gain">{t('Набор')}</option></select></label>
+      <label>{t('Активность')}<CustomSelect ariaLabel={t('Активность')} value={bodyActivity} options={[{value:'sedentary',label:t('Минимальная')},{value:'light',label:t('Лёгкая')},{value:'moderate',label:t('Средняя')},{value:'active',label:t('Высокая')}]} onChange={value=>setBodyActivity(value as ActivityLevel)}/></label>
+      <label>{t('Цель')}<CustomSelect ariaLabel={t('Цель')} value={bodyGoal} options={[{value:'lose',label:t('Похудение')},{value:'recomp',label:t('Рекомпозиция')},{value:'maintain',label:t('Поддержание')},{value:'gain',label:t('Набор')}]} onChange={value=>setBodyGoal(value as NutritionGoal)}/></label>
      </div>
      {autoCalculated?<div className="auto-goals-preview"><span>{autoCalculated.calories} {t('ккал')}</span><span>{t('Б')} {autoCalculated.protein}</span><span>{t('У')} {autoCalculated.carbs}</span><span>{t('Ж')} {autoCalculated.fat}</span></div>:<small className="error">{t('Укажите корректные возраст, рост и вес.')}</small>}
      <small>{t('Формула Миффлина — Сан-Жеора · ориентир, не медицинская норма')}</small>
@@ -600,10 +605,6 @@ export default function Nutrition({request,initData,setNotice,widgetLink,openGoa
        <label className="field">{t('Или напишите, что съели')}<div className="scanner-input-row"><input maxLength={500} disabled={voiceRecording||voiceBusy} value={voiceTextInput} onChange={e=>setVoiceTextInput(e.target.value)} placeholder={t('Например, 200 г творога и банан')} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();void parseTypedVoiceText()}}}/><button type="button" className="secondary-button compact" disabled={voiceRecording||voiceBusy||!voiceTextInput.trim()} onClick={()=>void parseTypedVoiceText()}>{t('Разобрать')}</button></div></label>
       </div>
       <small className="voice-hints">{t('Примеры: «На завтрак съел двести граммов творога, банан и выпил стакан воды», «На обед 150 г курицы, на ужин банан».')}</small>
-      {voiceOptions.data?.gemini&&<label className="voice-consent" title={t('Аудио получит Google Gemini')}>
-       <input type="checkbox" checked={cloudConsent} disabled={voiceBusy||voiceRecording} onChange={e=>setCloudConsent(e.target.checked)}/>
-       <span>{t('Распознавание текста с помощью ИИ')}</span>
-      </label>}
      </>:<div className="voice-confirm">
       {parsedResult.transcript&&<div className="voice-transcript">
        <span>{parsedResult.transcript}</span>
@@ -645,12 +646,7 @@ export default function Nutrition({request,initData,setNotice,widgetLink,openGoa
            </div>
            {item.matched&&<div className="voice-item-controls">
             <label className="meal-portion"><input type="number" min="1" max="10000" value={item.grams} onChange={e=>updateParsedItem(idx,{grams:Number(e.target.value)})}/><small>{t('г')}</small></label>
-            <label className="voice-move-btn" title={t('Приём пищи')}>
-             <ArrowLeftRight size={14}/>
-             <select aria-label={t('Приём пищи')} value={item.meal_type} onChange={e=>updateParsedItem(idx,{meal_type:e.target.value})}>
-              {mealTypes.map(([value,label])=><option key={value} value={value}>{t(label)}</option>)}
-             </select>
-            </label>
+            <CustomSelect variant="icon" className="voice-move-btn" icon={<ArrowLeftRight size={14}/>} ariaLabel={t('Приём пищи')} title={t('Приём пищи')} value={item.meal_type} options={mealTypes.map(([value,label])=>({value,label:t(label)}))} onChange={value=>updateParsedItem(idx,{meal_type:value})}/>
            </div>}
           </div>;
          })}
@@ -681,7 +677,7 @@ export default function Nutrition({request,initData,setNotice,widgetLink,openGoa
    </section>
   </div>}
 
-  {composer&&<div className="sheet-backdrop" onClick={()=>{setComposer(false);setScannerOpen(false)}}><section className="sheet recipe-sheet" role="dialog" aria-modal="true" aria-label={t('Собрать блюдо')} onClick={e=>e.stopPropagation()}><div className="sheet-head"><div><b>{t('Собрать блюдо')}</b><small>{t('Свой рецепт')}</small></div><button className="icon" onClick={()=>{setComposer(false);setScannerOpen(false)}} aria-label={t('Закрыть')}><X size={19}/></button></div><div className="sheet-body"><label className="field">{t('Название')}<input value={mealName} onChange={e=>setMealName(e.target.value)} placeholder={t('Например, паста с курицей')}/></label><label className="field">{t('Приём пищи')}<select value={mealType} onChange={e=>setMealType(e.target.value)}>{mealTypes.map(([v,l])=><option value={v} key={v}>{t(l)}</option>)}</select></label><div className="ingredient-search"><input value={search} onChange={e=>setSearch(e.target.value)} placeholder={t('Найти ингредиент')}/><input type="number" min="1" value={grams} onChange={e=>setGrams(Number(e.target.value))} aria-label={t('Вес в граммах')}/><span>{t('г')}</span></div><div className="ingredient-options">{(search?filtered:catalogFoods).slice(0,10).map(f=><button key={f.id} onClick={()=>chooseFood(f)}><Plus size={14}/>{f.name}<small>{f.kcal} {t('ккал')}</small></button>)}<div className="custom-food"><input value={customName} onChange={e=>setCustomName(e.target.value)} placeholder={t('Свой продукт')}/><input type="number" min="0" value={customKcal} onChange={e=>setCustomKcal(e.target.value)} placeholder={t('ккал')}/><button disabled={!customName||!customKcal} onClick={()=>{chooseFood(enrichFood({name:customName,category:'Своё',kcal:Number(customKcal),p:0,c:0,f:0}));setCustomName('');setCustomKcal('')}} aria-label={t('Добавить свой продукт')}><Plus size={15}/></button></div></div><div className="selected-ingredients">{ingredients.map((i,index)=><div key={`${i.name}-${index}`}><span>{i.name}</span><label><input type="number" min="1" value={i.grams} onChange={e=>setIngredients(v=>v.map((item,n)=>n===index?{...item,grams:Number(e.target.value)}:item))}/> {t('г')}</label><b>{Math.round(i.kcal*i.grams/100)} {t('ккал')}</b><button onClick={()=>setIngredients(v=>v.filter((_,n)=>n!==index))} aria-label={t('Убрать')}><X size={14}/></button></div>)}{!ingredients.length&&<small>{t('Выберите продукты и укажите вес.')}</small>}</div><details ref={barcodeTools} className="advanced-tools" onToggle={e=>{if(!e.currentTarget.open)setScannerOpen(false)}}><summary><Camera size={15}/>{t('Штрихкод и фото')}</summary><div className="ocr-tools"><label className="photo-field"><Camera size={16}/>{t('Фото таблицы КБЖУ')}<input type="file" accept="image/*" capture="environment" onChange={e=>{const file=e.target.files?.[0]||null;setNutritionPhoto(file);if(file)runOcr(file)}}/></label>{nutritionPhoto&&<small>{ocrBusy?t('Распознаём фото…'):nutritionPhoto.name}</small>}{ocrText&&<details><summary>{t('Распознанный текст')}</summary><pre>{ocrText}</pre></details>}<label className="photo-field"><Camera size={16}/>{t('Фото упаковки')}<input type="file" accept="image/*" capture="environment" onChange={e=>setFrontPhoto(e.target.files?.[0]||null)}/></label>{frontPhoto&&<small>{frontPhoto.name}</small>}</div><div className="barcode-tools"><div><Barcode size={17}/><input ref={barcodeField} inputMode="numeric" value={barcode} onChange={e=>setBarcode(e.target.value)} placeholder={t('Штрихкод товара')}/><button onClick={()=>lookupBarcode()} disabled={barcodeBusy}>{barcodeBusy?<LoaderCircle className="spin" size={16}/>:<Search size={16}/>}{t('Найти')}</button></div><button className="camera-button" onClick={()=>{setScannerOpen(v=>!v);setBarcodeMessage('')}}><Camera size={16}/>{scannerOpen?t('Закрыть камеру'):t('Сканировать камерой')}</button>{scannerOpen&&<video ref={videoRef} className="barcode-video" playsInline muted/>}{barcodeMessage&&<small className="barcode-message">{barcodeMessage}</small>}{addProductOpen&&<div className="community-product-form"><b>{t('Добавить продукт в каталог')}</b><label>{t('Название')}<input value={productName} onChange={e=>setProductName(e.target.value)} placeholder={t('Например, молоко 2,5%')}/></label><label>{t('Бренд')}<input value={productBrand} onChange={e=>setProductBrand(e.target.value)} placeholder={t('Производитель')}/></label><div className="community-macros">{([['kcal','Ккал'],['protein','Белки'],['carbs','Углеводы'],['fat','Жиры']] as const).map(([key,label])=><label key={key}>{t(label)}<input type="number" min="0" max="1000" step="0.1" value={productMacros[key]} onChange={e=>setProductMacros(v=>({...v,[key]:e.target.value}))}/></label>)}</div><button onClick={saveCommunityFood} disabled={barcodeBusy||ocrBusy||!productName.trim()||!productMacros.kcal}><Plus size={15}/>{t('Сохранить продукт')}</button><button className="camera-button" onClick={()=>setAddProductOpen(false)}>{t('Закрыть')}</button></div>}</div></details></div><div className="recipe-total"><div><b>{Math.round(recipe.calories)} {t('ккал')}</b><small>{t('Б')} {recipe.protein==null?t('н/д'):recipe.protein.toFixed(1)} · {t('У')} {recipe.carbs==null?t('н/д'):recipe.carbs.toFixed(1)} · {t('Ж')} {recipe.fat==null?t('н/д'):recipe.fat.toFixed(1)} {t('г')}</small></div>{recipeNotice&&<small role="status">{recipeNotice}</small>}<div className="recipe-buttons"><button onClick={saveRecipe} disabled={saveSavedRecipe.isPending}><Bookmark size={15}/>{saveSavedRecipe.isPending?t('Сохраняем…'):t('В рецепты')}</button><button onClick={saveRecipeToDay} disabled={add.isPending}>{add.isPending?t('Добавляем…'):t('В дневник')}</button></div></div></section></div>}
+  {composer&&<div className="sheet-backdrop" onClick={()=>{setComposer(false);setScannerOpen(false)}}><section className="sheet recipe-sheet" role="dialog" aria-modal="true" aria-label={t('Собрать блюдо')} onClick={e=>e.stopPropagation()}><div className="sheet-head"><div><b>{t('Собрать блюдо')}</b><small>{t('Свой рецепт')}</small></div><button className="icon" onClick={()=>{setComposer(false);setScannerOpen(false)}} aria-label={t('Закрыть')}><X size={19}/></button></div><div className="sheet-body"><label className="field">{t('Название')}<input value={mealName} onChange={e=>setMealName(e.target.value)} placeholder={t('Например, паста с курицей')}/></label><label className="field">{t('Приём пищи')}<CustomSelect ariaLabel={t('Приём пищи')} value={mealType} options={mealTypes.map(([v,l])=>({value:v,label:t(l)}))} onChange={setMealType}/></label><div className="ingredient-search"><input value={search} onChange={e=>setSearch(e.target.value)} placeholder={t('Найти ингредиент')}/><input type="number" min="1" value={grams} onChange={e=>setGrams(Number(e.target.value))} aria-label={t('Вес в граммах')}/><span>{t('г')}</span></div><div className="ingredient-options">{(search?filtered:catalogFoods).slice(0,10).map(f=><button key={f.id} onClick={()=>chooseFood(f)}><Plus size={14}/>{f.name}<small>{f.kcal} {t('ккал')}</small></button>)}<div className="custom-food"><input value={customName} onChange={e=>setCustomName(e.target.value)} placeholder={t('Свой продукт')}/><input type="number" min="0" value={customKcal} onChange={e=>setCustomKcal(e.target.value)} placeholder={t('ккал')}/><button disabled={!customName||!customKcal} onClick={()=>{chooseFood(enrichFood({name:customName,category:'Своё',kcal:Number(customKcal),p:0,c:0,f:0}));setCustomName('');setCustomKcal('')}} aria-label={t('Добавить свой продукт')}><Plus size={15}/></button></div></div><div className="selected-ingredients">{ingredients.map((i,index)=><div key={`${i.name}-${index}`}><span>{i.name}</span><label><input type="number" min="1" value={i.grams} onChange={e=>setIngredients(v=>v.map((item,n)=>n===index?{...item,grams:Number(e.target.value)}:item))}/> {t('г')}</label><b>{Math.round(i.kcal*i.grams/100)} {t('ккал')}</b><button onClick={()=>setIngredients(v=>v.filter((_,n)=>n!==index))} aria-label={t('Убрать')}><X size={14}/></button></div>)}{!ingredients.length&&<small>{t('Выберите продукты и укажите вес.')}</small>}</div><details ref={barcodeTools} className="advanced-tools" onToggle={e=>{if(!e.currentTarget.open)setScannerOpen(false)}}><summary><Camera size={15}/>{t('Штрихкод и фото')}</summary><div className="ocr-tools"><label className="photo-field"><Camera size={16}/>{t('Фото таблицы КБЖУ')}<input type="file" accept="image/*" capture="environment" onChange={e=>{const file=e.target.files?.[0]||null;setNutritionPhoto(file);if(file)runOcr(file)}}/></label>{nutritionPhoto&&<small>{ocrBusy?t('Распознаём фото…'):nutritionPhoto.name}</small>}{ocrText&&<details><summary>{t('Распознанный текст')}</summary><pre>{ocrText}</pre></details>}<label className="photo-field"><Camera size={16}/>{t('Фото упаковки')}<input type="file" accept="image/*" capture="environment" onChange={e=>setFrontPhoto(e.target.files?.[0]||null)}/></label>{frontPhoto&&<small>{frontPhoto.name}</small>}</div><div className="barcode-tools"><div><Barcode size={17}/><input ref={barcodeField} inputMode="numeric" value={barcode} onChange={e=>setBarcode(e.target.value)} placeholder={t('Штрихкод товара')}/><button onClick={()=>lookupBarcode()} disabled={barcodeBusy}>{barcodeBusy?<LoaderCircle className="spin" size={16}/>:<Search size={16}/>}{t('Найти')}</button></div><button className="camera-button" onClick={()=>{setScannerOpen(v=>!v);setBarcodeMessage('')}}><Camera size={16}/>{scannerOpen?t('Закрыть камеру'):t('Сканировать камерой')}</button>{scannerOpen&&<video ref={videoRef} className="barcode-video" playsInline muted/>}{barcodeMessage&&<small className="barcode-message">{barcodeMessage}</small>}{addProductOpen&&<div className="community-product-form"><b>{t('Добавить продукт в каталог')}</b><label>{t('Название')}<input value={productName} onChange={e=>setProductName(e.target.value)} placeholder={t('Например, молоко 2,5%')}/></label><label>{t('Бренд')}<input value={productBrand} onChange={e=>setProductBrand(e.target.value)} placeholder={t('Производитель')}/></label><div className="community-macros">{([['kcal','Ккал'],['protein','Белки'],['carbs','Углеводы'],['fat','Жиры']] as const).map(([key,label])=><label key={key}>{t(label)}<input type="number" min="0" max="1000" step="0.1" value={productMacros[key]} onChange={e=>setProductMacros(v=>({...v,[key]:e.target.value}))}/></label>)}</div><button onClick={saveCommunityFood} disabled={barcodeBusy||ocrBusy||!productName.trim()||!productMacros.kcal}><Plus size={15}/>{t('Сохранить продукт')}</button><button className="camera-button" onClick={()=>setAddProductOpen(false)}>{t('Закрыть')}</button></div>}</div></details></div><div className="recipe-total"><div><b>{Math.round(recipe.calories)} {t('ккал')}</b><small>{t('Б')} {recipe.protein==null?t('н/д'):recipe.protein.toFixed(1)} · {t('У')} {recipe.carbs==null?t('н/д'):recipe.carbs.toFixed(1)} · {t('Ж')} {recipe.fat==null?t('н/д'):recipe.fat.toFixed(1)} {t('г')}</small></div>{recipeNotice&&<small role="status">{recipeNotice}</small>}<div className="recipe-buttons"><button onClick={saveRecipe} disabled={saveSavedRecipe.isPending}><Bookmark size={15}/>{saveSavedRecipe.isPending?t('Сохраняем…'):t('В рецепты')}</button><button onClick={saveRecipeToDay} disabled={add.isPending}>{add.isPending?t('Добавляем…'):t('В дневник')}</button></div></div></section></div>}
 
   {personalFormOpen&&<div className="sheet-backdrop" onClick={()=>setPersonalFormOpen(false)}>
    <section className="sheet recipe-sheet" role="dialog" aria-modal="true" aria-label={t('Мой продукт')} onClick={e=>e.stopPropagation()}>

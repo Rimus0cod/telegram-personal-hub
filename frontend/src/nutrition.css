@@ -653,8 +653,6 @@
   padding: 8px 16px calc(16px + var(--safe-bottom));
 }
 .voice-record-btn { width: 100%; min-height: 48px; }
-.voice-consent { display: flex; align-items: center; min-height: 40px; margin-block: -8px; gap: 7px; font-size: 12px; cursor: pointer; }
-.voice-consent input[type="checkbox"] { flex: none; width: 15px; height: 15px; min-height: 0; margin: 0; padding: 0; accent-color: var(--accent); }
 .voice-transcript button {
   display: block; padding: 8px 0 0; border: 0; background: transparent;
   color: var(--accent-strong); font-size: 13px; font-weight: 600;
@@ -702,26 +700,19 @@
 .voice-group-head small { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
 .voice-item-controls { display: flex; align-items: center; gap: 6px; flex: none; }
 .voice-move-btn {
-  position: relative;
   display: grid;
   place-items: center;
   width: 36px;
   height: 36px;
+  padding: 0;
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--bg);
   color: var(--muted);
   cursor: pointer;
 }
-.voice-move-btn:focus-within { border-color: var(--accent); color: var(--accent-strong); }
-.voice-move-btn select {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  opacity: 0;
-  cursor: pointer;
-}
+.voice-move-btn.open,
+.voice-move-btn:focus-visible { border-color: var(--accent); color: var(--accent-strong); }
 .voice-water-row { flex-wrap: nowrap; }
 .voice-water-icon { flex: none; color: var(--accent-strong); }
 .voice-confirm-actions {

@@ -25,7 +25,7 @@ import {
   loadActiveWorkoutSnapshot,
   saveActiveWorkoutSnapshot,
 } from './workout/gym/offlineWorkoutSnapshot';
-import { Plus, Search, Trash2, RefreshCw, Pencil, X, Check, Copy, BookOpen, ArrowLeft, CalendarDays, UserRound, Home, Utensils, Dumbbell, Play, Download, LogOut, ChartNoAxesCombined, ChevronRight, Target, ListTodo } from 'lucide-react';
+import { Plus, Search, Trash2, RefreshCw, Pencil, X, Check, Copy, BookOpen, ArrowLeft, CalendarDays, UserRound, Home, Utensils, Dumbbell, Play, Download, LogOut, ChartNoAxesCombined, ChevronRight, Target, ListTodo, Sparkles } from 'lucide-react';
 import { TodayFood, Body, Progress, useLocalDay } from './Fitness';
 import { localDay } from './native/homeWidgets';
 import {
@@ -41,9 +41,12 @@ import DailyActivity from './DailyActivity';
 import HealthSteps from './native/HealthSteps';
 import { useAndroidBackButton } from './native/useAndroidBackButton';
 import { useThemePreference, type ThemePreference } from './theme';
+import { useVoiceAiPreference } from './voiceAiPreference';
+import { useTabSwipe, type SwipeDirection } from './useTabSwipe';
 import './style.css';
 import './fitness.css';
 type Tab='home'|'tasks'|'notes'|'workout'|'progress'|'profile'|'nutrition';
+const SWIPE_TABS:readonly Tab[]=['home','workout','nutrition','progress','profile'];
 const TAB_TITLES:Record<Tab,string>={home:'Сегодня',tasks:'План',notes:'Дневник',workout:'Тренировки',progress:'Прогресс',profile:'Профиль',nutrition:'Питание'};
 const Nutrition = lazyScreen(() => import('./Nutrition'));
 const Planner = lazyScreen(() => import('./Planner'));
@@ -77,7 +80,8 @@ function DeleteNoteDialog({entry,close,confirm}:{entry:Entry;close:()=>void;conf
 export default function App(){
  const { t, language, setLanguage, formatDate, formatNumber } = useI18n();
  const { preference: themePref, setPreference: setThemePref } = useThemePreference();
- const [tab,setTab]=useState<Tab>('home'),[draft,setDraft]=useState(''),[noteContent,setNoteContent]=useState(''),[editingNote,setEditingNote]=useState<Entry|null>(null),[viewingNote,setViewingNote]=useState<Entry|null>(null),[searchText,setSearchText]=useState(''),[query,setQuery]=useState(''),[notice,setNotice]=useState('');
+ const { enabled: voiceAiEnabled, setEnabled: setVoiceAiEnabled } = useVoiceAiPreference();
+ const [tab,setTab]=useState<Tab>('home'),[swipeAnim,setSwipeAnim]=useState<SwipeDirection|null>(null),[draft,setDraft]=useState(''),[noteContent,setNoteContent]=useState(''),[editingNote,setEditingNote]=useState<Entry|null>(null),[viewingNote,setViewingNote]=useState<Entry|null>(null),[searchText,setSearchText]=useState(''),[query,setQuery]=useState(''),[notice,setNotice]=useState('');
  useEffect(()=>{
    const rememberHeight=()=>{
      document.documentElement.style.setProperty('--before-ime',window.innerHeight+'px');
@@ -95,7 +99,8 @@ export default function App(){
  const [selectedDay,setSelectedDay]=useState<string|null>(null);
  const [fromPlan,setFromPlan]=useState(false);
  const day=useLocalDay();
- function go(next:Tab){
+ function go(next:Tab,swipeDir:SwipeDirection|null=null){
+   setSwipeAnim(swipeDir);
    setNotice(''); setPreview(false); setOpenGoals(false); setViewingNote(null); setDeleteEntry(null); setSelectedDay(null);
    setFromPlan(false); setNoteComposerOpen(false); setTab(next); window.scrollTo(0,0);
  }
@@ -124,6 +129,13 @@ export default function App(){
  const authToken=initData||mobileAuth.session?.accessToken||'';
  const telegramUser=getTelegramUser();
  const qc=useQueryClient(); const me=useQuery({queryKey:['me'],queryFn:()=>request('/auth/me'),retry:false,enabled:!!authToken});
+ const voiceOptions=useQuery({
+   queryKey:['nutrition-voice-options'],
+   enabled:tab==='profile'&&!!authToken,
+   retry:false,
+   staleTime:5*60_000,
+   queryFn:()=>request('/nutrition/voice-options') as Promise<{gemini:boolean}>,
+ });
  const profileName=[me.data?.first_name,me.data?.last_name].filter(Boolean).join(' ')||telegramUser?.first_name||mobileAuth.session?.user?.first_name||t('Профиль');
  const journalEnabled=!!authToken&&tab==='notes';
  const notes=useQuery({queryKey:['notes',query],queryFn:()=>request<Entry[]>('/notes?q='+encodeURIComponent(query)),enabled:journalEnabled});
@@ -239,14 +251,21 @@ export default function App(){
  const list=[...(notes.data??[]),...(days.data??[]).map(dayNote)].sort((a,b)=>Date.parse(b.updated_at)-Date.parse(a.updated_at));
  const authExpired=Boolean((me.error as ApiError|null)?.isAuthExpired||(activeWorkout.error as ApiError|null)?.isAuthExpired);
  async function handleMobileLogout(){await logoutMobileSession();clearAllUserWorkoutCaches();qc.clear();setNotice('')}
+ const tabSwipe=useTabSwipe({
+  tabs:SWIPE_TABS,
+  current:tab,
+  enabled:!inWorkoutFullscreen&&!viewingNote&&!deleteEntry&&!noteComposerOpen&&!showDiagnostics&&SWIPE_TABS.includes(tab),
+  onSelect:(next,dir)=>go(next,dir),
+ });
  if(showDiagnostics){return <Deferred><AndroidTimerPilotScreen onClose={()=>setShowDiagnostics(false)}/></Deferred>}
  if(isNativeAndroid()&&!initData&&mobileAuth.hydrated&&!mobileAuth.session){return <Deferred><AndroidLoginScreen/></Deferred>}
- return <main className={inWorkoutFullscreen?'workout-main-fullscreen':undefined}>
+ return <main className={inWorkoutFullscreen?'workout-main-fullscreen':undefined} {...tabSwipe}>
  {!inWorkoutFullscreen&&<header>
    {(tab==='tasks'||tab==='notes')&&<button className="icon" onClick={back} aria-label={t('Назад')}><ArrowLeft/></button>}
    <h1>{t(TAB_TITLES[tab])}</h1>
    {tab==='home'&&<span className="hub-date">{formatDate(new Date(day+'T12:00:00'),{weekday:'short',day:'numeric',month:'long'})}</span>}
  </header>}
+ <div className={swipeAnim?`tab-stage tab-stage-${swipeAnim}`:'tab-stage'} onAnimationEnd={()=>setSwipeAnim(null)}>
  {!authToken&&<section className="card warning">{t('Откройте приложение через Telegram-бота, чтобы войти и сохранять свои данные. В обычном браузере Telegram не передаёт данные безопасного входа.')}</section>}
  {authExpired&&<section className="card warning" role="alert">{t('Сессия Telegram истекла. Откройте приложение заново через бота.')}</section>}
  {notice&&<button className="notice" onClick={()=>setNotice('')}>{notice} <span>×</span></button>}
@@ -262,7 +281,74 @@ export default function App(){
      <button className="hub-link" onClick={()=>go('notes')}><BookOpen/>{t('Дневник')}<ChevronRight/></button>
    </section>
    <section className="hub-panel settings">
-   <b>{t('Язык')}</b><div className="language-switch"  role="group" aria-label={t('Язык')}>{SUPPORTED_LANGUAGES.map(code=><button type="button" key={code} className={language===code?'active':''} aria-pressed={language===code} onClick={()=>setLanguage(code)}>{LANGUAGE_LABELS[code]}</button>)}</div><b>{t('Тема')}</b><div className="language-switch" role="group" aria-label={t('Тема')}>{(['system','light','dark'] as ThemePreference[]).map(mode=><button type="button" key={mode} className={themePref===mode?'active':''} aria-pressed={themePref===mode} onClick={()=>setThemePref(mode)}>{t(mode==='system'?'Системная':mode==='light'?'Светлая':'Тёмная')}</button>)}</div>{import.meta.env.MODE==='android'&&isNativeAndroid()&&<button type="button" className="hub-link" onClick={()=>{void configureWidgets().catch(()=>setNotice(t('Добавить на рабочий стол')))}}><Plus size={14}/><span>{t('Виджеты')}</span></button>}{isNativeAndroid()&&mobileAuth.session&&<button type="button" className="hub-link" onClick={()=>void handleMobileLogout()}><LogOut size={14}/><span>{t('Выйти')}</span></button>}
+     <b>{t('Язык')}</b>
+     <div className="language-switch" role="group" aria-label={t('Язык')}>
+       {SUPPORTED_LANGUAGES.map(code => (
+         <button
+           type="button"
+           key={code}
+           className={language === code ? 'active' : ''}
+           aria-pressed={language === code}
+           onClick={() => setLanguage(code)}
+         >
+           {LANGUAGE_LABELS[code]}
+         </button>
+       ))}
+     </div>
+     <b>{t('Тема')}</b>
+     <div className="language-switch" role="group" aria-label={t('Тема')}>
+       {(['system', 'light', 'dark'] as ThemePreference[]).map(mode => (
+         <button
+           type="button"
+           key={mode}
+           className={themePref === mode ? 'active' : ''}
+           aria-pressed={themePref === mode}
+           onClick={() => setThemePref(mode)}
+         >
+           {t(mode === 'system' ? 'Системная' : mode === 'light' ? 'Светлая' : 'Тёмная')}
+         </button>
+       ))}
+     </div>
+     {voiceOptions.data?.gemini && (
+       <button
+         type="button"
+         role="switch"
+         aria-checked={voiceAiEnabled}
+         className="setting-toggle"
+         onClick={() => setVoiceAiEnabled(!voiceAiEnabled)}
+       >
+         <span className={`setting-toggle-icon ${voiceAiEnabled ? 'on' : ''}`} aria-hidden="true">
+           <Sparkles size={17} />
+         </span>
+         <span className="setting-toggle-copy">
+           <b>{t('ИИ-распознавание голоса')}</b>
+           <small>
+             {voiceAiEnabled
+               ? t('Аудио обрабатывается через Google Gemini')
+               : t('Локально на сервере (Whisper)')}
+           </small>
+         </span>
+         <span className={`toggle-pill ${voiceAiEnabled ? 'on' : ''}`} aria-hidden="true">
+           <span className="toggle-thumb" />
+         </span>
+       </button>
+     )}
+     {import.meta.env.MODE === 'android' && isNativeAndroid() && (
+       <button
+         type="button"
+         className="hub-link"
+         onClick={() => { void configureWidgets().catch(() => setNotice(t('Добавить на рабочий стол'))); }}
+       >
+         <Plus size={14} />
+         <span>{t('Виджеты')}</span>
+       </button>
+     )}
+     {isNativeAndroid() && mobileAuth.session && (
+       <button type="button" className="hub-link" onClick={() => void handleMobileLogout()}>
+         <LogOut size={14} />
+         <span>{t('Выйти')}</span>
+       </button>
+     )}
    </section>
  </>}
  {tab==='progress'&&authToken&&<Progress day={day}/>}
@@ -308,6 +394,7 @@ export default function App(){
  {tab==='notes'&&<><div className="section-head"><button className="secondary-button compact" onClick={()=>openDay(localDay())}><CalendarDays size={16}/>{t('Заметка дня')}</button><button className="primary-button compact" onClick={()=>{setPreview(false);setSelectedDay(null);setEditingNote(null);setDraft('');setNoteContent('');setNoteComposerOpen(true)}}><Plus size={16}/>{t('Заметка')}</button></div>{selectedDay&&(selectedEntry.isError?<button onClick={()=>void selectedEntry.refetch()}>{t('Не удалось загрузить заметку дня.')} {t('Повторить')}</button>:<p>{t('Загрузка…')}</p>)}{noteComposerOpen&&<form className="note-form" onSubmit={e=>{e.preventDefault();if(!authToken){setNotice(t('Откройте Mini App через Telegram, чтобы сохранять заметки.'));return}if(!draft.trim()){setNotice(t('Добавьте заголовок заметки.'));return}if(editingNote)updateNote.mutate({n:editingNote,title:draft.trim(),content:noteContent});else addNote.mutate()}}><input readOnly={!!editingNote?.day} maxLength={200} value={draft} onChange={e=>setDraft(e.target.value)} placeholder={editingNote?t('Заголовок заметки'):t('Новая заметка')} disabled={!authToken}/><button type="button" className="secondary-button compact" onClick={()=>setPreview(v=>!v)}>{preview?t('Редактировать'):t('Предпросмотр')}</button>{preview?<div className="daily-journal-preview"><Deferred><NoteMarkdown content={noteContent}/></Deferred></div>:<textarea maxLength={20000} value={noteContent} onChange={e=>setNoteContent(e.target.value)} placeholder={t('Текст заметки…')} rows={4} disabled={!authToken}/>}<div className="editor-meta"><small>{formatNumber(noteContent.length)} / {formatNumber(20000)}</small><div className="form-actions"><button type="button" className="secondary" onClick={()=>{setEditingNote(null);setDraft('');setNoteContent('');setNoteComposerOpen(false)}}><X size={16}/>{t('Отмена')}</button><button type="submit" disabled={!authToken||!!editingNote?.day&&!noteContent.trim()||!draft.trim()||addNote.isPending||updateNote.isPending}>{addNote.isPending||updateNote.isPending?<RefreshCw className="spin" size={16}/>:editingNote?<Check size={16}/>:<Plus size={16}/>} {addNote.isPending||updateNote.isPending?t('Сохраняем…'):editingNote?t('Сохранить'):t('Добавить')}</button></div></div></form>}<label className="search"><Search size={17}/><input maxLength={100} value={searchText} onChange={e=>setSearchText(e.target.value)} placeholder={t('Поиск по заметкам')}/>{searchText&&<button type="button" className="clear-search" onClick={()=>setSearchText('')} aria-label={t('Очистить поиск')}><X size={16}/></button>}</label>{notes.isFetching&&authToken&&<p className="inline-loading"><RefreshCw className="spin" size={15}/> {t('Обновляем…')}</p>}{days.isError&&<p className="error">{t('Не удалось загрузить заметку дня.')}</p>}{notes.isError&&<p className="error">{t('Не удалось загрузить заметки: {error}',{error:friendlyError(notes.error,t)})}</p>}<div className="notes-list">{list.map((n:Entry)=><article className={`note-card ${editingNote?.id===n.id?'editing':''}`} key={n.id}><button className="note-open" onClick={()=>setViewingNote(n)} aria-label={t('Открыть заметку: {title}',{title:n.title})}><span className="note-card-title">{n.title}</span><span className="note-preview">{n.content||t('Нет текста')}</span><span className="note-date">{formatDate(new Date(n.updated_at),{day:'numeric',month:'short'})}</span></button><div className="note-actions"><button className="icon" onClick={()=>{editEntry(n)}} aria-label={t('Редактировать')}><Pencil size={15}/></button><button className="icon danger-icon" onClick={()=>setDeleteEntry(n)} aria-label={t('Удалить заметку')}><Trash2 size={15}/></button></div></article>)}</div>{notes.isSuccess&&days.isSuccess&&!list.length&&<p className="empty">{query?t('Ничего не найдено.'):t('Пока заметок нет.')}</p>}</>}
  {tab==='workout'&&<Deferred><WorkoutHome widgetLink={widgetLink} initData={authToken} activeSession={resolvedActiveWorkout} activeSessionLoading={activeWorkout.isLoading} activeSessionError={offlineActiveWorkout?null:activeWorkout.error} onFullscreenChange={setWorkoutFullscreen}/></Deferred>}
  {tab==='nutrition'&&<Deferred><Nutrition openGoals={openGoals} widgetLink={widgetLink} request={request} initData={authToken} setNotice={setNotice}/></Deferred>}
+ </div>
  {viewingNote&&<div className="note-reader-backdrop" onClick={()=>setViewingNote(null)}><section className="note-reader" role="dialog" aria-modal="true" aria-labelledby="reader-title" onClick={e=>e.stopPropagation()}><div className="reader-toolbar"><button className="reader-back" onClick={()=>setViewingNote(null)}><ArrowLeft size={17}/>{t('К заметкам')}</button><button className="icon" onClick={()=>setViewingNote(null)} aria-label={t('Закрыть')}><X size={19}/></button></div><div className="reader-meta"><span><BookOpen size={15}/> {t('Заметка')}</span><span><CalendarDays size={14}/>{formatDate(new Date(viewingNote.updated_at),{day:'numeric',month:'long',year:'numeric'})}</span></div><h2 id="reader-title" className="reader-title">{viewingNote.title}</h2><div className="reader-content">{viewingNote.content?<Deferred><NoteMarkdown content={viewingNote.content} reader/></Deferred>:<span className="reader-empty">{t('В этой заметке пока нет текста.')}</span>}</div><div className="reader-actions"><button className="reader-copy" onClick={()=>copyNote(viewingNote)}><Copy size={16}/>{t('Копировать')}</button><button onClick={()=>{editEntry(viewingNote)}}><Pencil size={16}/>{t('Редактировать')}</button><button className="reader-delete" onClick={()=>setDeleteEntry(viewingNote)}><Trash2 size={16}/>{t('Удалить')}</button></div></section></div>}
  {deleteEntry&&<DeleteNoteDialog entry={deleteEntry} close={()=>setDeleteEntry(null)}
    confirm={()=>{remove.mutate(deleteEntry);setDeleteEntry(null)}}/>}
