@@ -17,6 +17,7 @@ import { parseNutrient } from './nutrient-parse';
 import { scaleFoodNutrition } from './nutrition-serving';
 import PromptDialog from './PromptDialog';
 import CustomSelect from './CustomSelect';
+import AutoGoalsForm from './AutoGoalsForm';
 import { buildCsv } from './csv';
 import { upsertWaterCache, type WaterRow } from './api/waterCache';
 import { useVoiceAiPreference } from './voiceAiPreference';
@@ -561,24 +562,23 @@ export default function Nutrition({request,initData,setNotice,widgetLink,openGoa
     {goalMode==='manual'?<>
      <div className="goal-inputs"><label><input type="number" min="500" max="10000" value={target} aria-label={t('Цель ккал')} onChange={e=>updateCalorieTarget(Number(e.target.value))} onBlur={persistTargets}/>{t('ккал')}</label><label><input type="number" min="0" max="1000" value={proteinTarget} aria-label={t('Цель Б')} onChange={e=>updateMacroTarget(setProteinTarget,Number(e.target.value))} onBlur={persistTargets}/>{t('Б')}</label><label><input type="number" min="0" max="1500" value={carbsTarget} aria-label={t('Цель У')} onChange={e=>updateMacroTarget(setCarbsTarget,Number(e.target.value))} onBlur={persistTargets}/>{t('У')}</label><label><input type="number" min="0" max="500" value={fatTarget} aria-label={t('Цель Ж')} onChange={e=>updateMacroTarget(setFatTarget,Number(e.target.value))} onBlur={persistTargets}/>{t('Ж')}</label></div>
      <div className="macro-calculator"><label className="macro-auto"><input type="checkbox" checked={autoMacros} onChange={e=>toggleAutoMacros(e.target.checked)}/> {t('Автоматически по процентам')}</label><div className="macro-percents"><label>{t('Б')} <input type="number" min="0" max="100" value={macroPercents.protein} aria-label={t('Процент белков')} onChange={e=>updateMacroPercent('protein',Number(e.target.value))}/>%</label><label>{t('У')} <input type="number" min="0" max="100" value={macroPercents.carbs} aria-label={t('Процент углеводов')} onChange={e=>updateMacroPercent('carbs',Number(e.target.value))}/>%</label><label>{t('Ж')} <input type="number" min="0" max="100" value={macroPercents.fat} aria-label={t('Процент жиров')} onChange={e=>updateMacroPercent('fat',Number(e.target.value))}/>%</label></div><small>{t('4/4/9 ккал на грамм · ориентир, не медицинская норма')}</small><div className={`macro-total ${Math.abs(macroCaloriesTotal-target)>25?'warning':''}`}>{t('Из БЖУ:')} <b>{Math.round(macroCaloriesTotal)} {t('ккал')}</b></div>{(validationIssue)&&<div className="error">{t(validationIssue.key,formatIssueParams(uiLanguage,validationIssue.params))}</div>}</div>
-    </>:<div className="auto-goals-form">
-     <div className="segmented" role="group" aria-label={t('Пол')}>
-      <button type="button" className={bodySex==='male'?'active':''} onClick={()=>setBodySex('male')}>{t('Мужской')}</button>
-      <button type="button" className={bodySex==='female'?'active':''} onClick={()=>setBodySex('female')}>{t('Женский')}</button>
-     </div>
-     <div className="auto-goals-grid">
-      <label>{t('Возраст')}<input type="number" min="14" max="100" value={bodyAge} onChange={e=>setBodyAge(e.target.value)}/></label>
-      <label>{t('Рост, см')}<input type="number" min="120" max="240" value={bodyHeight} onChange={e=>setBodyHeight(e.target.value)}/></label>
-      <label>{t('Вес, кг')}<input type="number" min="30" max="250" step="0.1" value={bodyWeight} onChange={e=>setBodyWeight(e.target.value)}/></label>
-     </div>
-     <div className="auto-goals-selects">
-      <label>{t('Активность')}<CustomSelect ariaLabel={t('Активность')} value={bodyActivity} options={[{value:'sedentary',label:t('Минимальная')},{value:'light',label:t('Лёгкая')},{value:'moderate',label:t('Средняя')},{value:'active',label:t('Высокая')}]} onChange={value=>setBodyActivity(value as ActivityLevel)}/></label>
-      <label>{t('Цель')}<CustomSelect ariaLabel={t('Цель')} value={bodyGoal} options={[{value:'lose',label:t('Похудение')},{value:'recomp',label:t('Рекомпозиция')},{value:'maintain',label:t('Поддержание')},{value:'gain',label:t('Набор')}]} onChange={value=>setBodyGoal(value as NutritionGoal)}/></label>
-     </div>
-     {autoCalculated?<div className="auto-goals-preview"><span>{autoCalculated.calories} {t('ккал')}</span><span>{t('Б')} {autoCalculated.protein}</span><span>{t('У')} {autoCalculated.carbs}</span><span>{t('Ж')} {autoCalculated.fat}</span></div>:<small className="error">{t('Укажите корректные возраст, рост и вес.')}</small>}
-     <small>{t('Формула Миффлина — Сан-Жеора · ориентир, не медицинская норма')}</small>
-     <button type="button" className="primary-button compact" disabled={!autoCalculated||saveTarget.isPending} onClick={applyAutoTargets}>{t('Применить цели')}</button>
-    </div>}
+    </>:<AutoGoalsForm
+      sex={bodySex}
+      onSexChange={setBodySex}
+      age={bodyAge}
+      onAgeChange={setBodyAge}
+      height={bodyHeight}
+      onHeightChange={setBodyHeight}
+      weight={bodyWeight}
+      onWeightChange={setBodyWeight}
+      activity={bodyActivity}
+      onActivityChange={setBodyActivity}
+      goal={bodyGoal}
+      onGoalChange={setBodyGoal}
+      calculated={autoCalculated}
+      showFormulaNote
+      footer={<button type="button" className="primary-button compact" disabled={!autoCalculated||saveTarget.isPending} onClick={applyAutoTargets}>{t('Применить цели')}</button>}
+    />}
     <label className="water-goal-row"><span>{t('Цель воды, мл')}</span><input type="number" min="500" max="10000" step="100" value={waterTarget} onChange={e=>setWaterTarget(Number(e.target.value))} onBlur={persistTargets}/></label>
    </div>
   </details>

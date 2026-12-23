@@ -229,7 +229,7 @@ export default function App(){
  const inWorkoutFullscreen=tab==='workout'&&workoutFullscreen;
  function back(){
   if(deleteEntry){setDeleteEntry(null);return true}
-  if(tab==='nutrition'&&document.querySelector('.sheet-backdrop,.dialog-backdrop')){
+  if(document.querySelector('.custom-select-backdrop,.sheet-backdrop,.dialog-backdrop')){
     window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));return true
   }
   const dialog=document.querySelector('dialog.time-dialog[open]');
@@ -362,7 +362,7 @@ export default function App(){
  </>}
  {tab==='progress'&&authToken&&<Progress day={day}/>}
  {tab==='home'&&<>
- {authToken&&me.data&&!resolvedActiveWorkout&&<OnboardingCard profile={me.data} day={day} onSaved={msg=>setNotice(msg)}/>}
+ {authToken&&me.data&&!resolvedActiveWorkout&&<OnboardingCard key={me.data.id} profile={me.data} day={day} onSaved={msg=>setNotice(msg)}/>}
  {authToken&&<TodayFood day={day} profile={me.data} profileError={me.isError} onOpen={()=>go('nutrition')}/>}
  {finishedToday&&!resolvedActiveWorkout&&<section className="home-workout-card">
    <div className="home-workout-info">

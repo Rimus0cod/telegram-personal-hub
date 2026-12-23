@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { LoaderCircle, Sparkles, X } from 'lucide-react';
 import { request } from './api/client';
-import CustomSelect from './CustomSelect';
+import AutoGoalsForm from './AutoGoalsForm';
 import { friendlyError } from './i18n';
 import { useI18n } from './i18n-provider';
 import {
@@ -226,110 +226,22 @@ export default function OnboardingCard({
               </button>
             </div>
             <div className="sheet-body">
-              <div className="auto-goals-form">
-                <div className="segmented">
-                  <button
-                    type="button"
-                    className={sex === 'male' ? 'active' : ''}
-                    onClick={() => setSex('male')}
-                  >
-                    {t('Мужской')}
-                  </button>
-                  <button
-                    type="button"
-                    className={sex === 'female' ? 'active' : ''}
-                    onClick={() => setSex('female')}
-                  >
-                    {t('Женский')}
-                  </button>
-                </div>
-                <div className="auto-goals-grid">
-                  <label>
-                    {t('Возраст')}
-                    <input
-                      type="number"
-                      min="14"
-                      max="100"
-                      value={age}
-                      onChange={(event) => setAge(event.target.value)}
-                    />
-                  </label>
-                  <label>
-                    {t('Рост, см')}
-                    <input
-                      type="number"
-                      min="120"
-                      max="240"
-                      value={height}
-                      onChange={(event) => setHeight(event.target.value)}
-                    />
-                  </label>
-                  <label>
-                    {t('Вес, кг')}
-                    <input
-                      type="number"
-                      min="30"
-                      max="250"
-                      step="0.1"
-                      value={weight}
-                      onChange={(event) => setWeight(event.target.value)}
-                    />
-                  </label>
-                </div>
-                <div className="auto-goals-selects">
-                  <label>
-                    {t('Активность')}
-                    <CustomSelect
-                      ariaLabel={t('Активность')}
-                      value={activity}
-                      options={[
-                        { value: 'sedentary', label: t('Минимальная') },
-                        { value: 'light', label: t('Лёгкая') },
-                        { value: 'moderate', label: t('Средняя') },
-                        { value: 'active', label: t('Высокая') },
-                      ]}
-                      onChange={(value) => setActivity(value as ActivityLevel)}
-                    />
-                  </label>
-                  <label>
-                    {t('Цель')}
-                    <CustomSelect
-                      ariaLabel={t('Цель')}
-                      value={goal}
-                      options={[
-                        { value: 'lose', label: t('Похудение') },
-                        { value: 'recomp', label: t('Рекомпозиция') },
-                        { value: 'maintain', label: t('Поддержание') },
-                        { value: 'gain', label: t('Набор') },
-                      ]}
-                      onChange={(value) => setGoal(value as NutritionGoal)}
-                    />
-                  </label>
-                </div>
-                {autoCalculated ? (
-                  <div className="auto-goals-preview">
-                    <span>
-                      {autoCalculated.calories} {t('ккал')}
-                    </span>
-                    <span>
-                      {t('Б')} {autoCalculated.protein}
-                    </span>
-                    <span>
-                      {t('У')} {autoCalculated.carbs}
-                    </span>
-                    <span>
-                      {t('Ж')} {autoCalculated.fat}
-                    </span>
-                  </div>
-                ) : (
-                  <small className="error">{t('Укажите корректные возраст, рост и вес.')}</small>
-                )}
-                {error && (
-                  <p className="error" role="alert">
-                    {error}
-                  </p>
-                )}
-              </div>
+              <AutoGoalsForm
+                sex={sex}
+                onSexChange={setSex}
+                age={age}
+                onAgeChange={setAge}
+                height={height}
+                onHeightChange={setHeight}
+                weight={weight}
+                onWeightChange={setWeight}
+                activity={activity}
+                onActivityChange={setActivity}
+                goal={goal}
+                onGoalChange={setGoal}
+                calculated={autoCalculated}
+                error={error}
+              />
             </div>
             <div className="sheet-actions onboarding-sheet-actions">
               <button

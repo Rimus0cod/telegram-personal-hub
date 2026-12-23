@@ -85,16 +85,19 @@ async def handle_mobile_auth_callback(callback: CallbackQuery):
         return
 
     if status_code == 200:
-        if approved:
-            await callback.message.edit_text(get_msg(user_lang, "auth_confirmed"))
-        else:
-            await callback.message.edit_text(get_msg(user_lang, "auth_cancelled"))
+        if callback.message:
+            if approved:
+                await callback.message.edit_text(get_msg(user_lang, "auth_confirmed"))
+            else:
+                await callback.message.edit_text(get_msg(user_lang, "auth_cancelled"))
         await callback.answer()
     elif status_code in (404, 410):
-        await callback.message.edit_text(get_msg(user_lang, "auth_expired"))
+        if callback.message:
+            await callback.message.edit_text(get_msg(user_lang, "auth_expired"))
         await callback.answer()
     elif status_code == 409:
-        await callback.message.edit_text(get_msg(user_lang, "auth_already_processed"))
+        if callback.message:
+            await callback.message.edit_text(get_msg(user_lang, "auth_already_processed"))
         await callback.answer()
     else:
         await callback.answer(get_msg(user_lang, "auth_failed"), show_alert=True)

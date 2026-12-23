@@ -1,4 +1,4 @@
-import { useRef, type RefObject, type TouchEvent } from 'react';
+import { useEffect, useRef, type RefObject, type TouchEvent } from 'react';
 
 export type SwipeDirection = 'left' | 'right';
 
@@ -82,6 +82,8 @@ export function useTabSwipe<T extends string>({
       resetTimerRef.current = null;
     }
   };
+
+  useEffect(() => cancelResetTimer, []);
 
   const reset = () => {
     gestureRef.current = null;

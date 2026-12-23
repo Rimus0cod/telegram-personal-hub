@@ -279,7 +279,7 @@
 
 /* Recipe composer */
 .field { display: grid; gap: 4px; color: var(--muted); font-size: 10px; font-weight: 600; }
-.field input, .field select { min-height: 38px; padding: 8px 10px; font-size: 12px; }
+.field input { min-height: 38px; padding: 8px 10px; font-size: 12px; }
 .ingredient-search { display: flex; align-items: center; gap: 5px; }
 .ingredient-search input:first-child { flex: 1; min-width: 0; }
 .ingredient-search input:nth-child(2) { width: 64px; flex: 0 0 64px; text-align: center; }
@@ -448,7 +448,7 @@
 .sheet .personal-actions { grid-template-columns:minmax(0,1fr) }
 .personal-actions .error { margin:0; padding:6px; overflow-wrap:anywhere }
 .sheet .field, .sheet .community-macros label { color:var(--muted); font-size:12px; font-weight:600 }
-.sheet .field input, .sheet .field select, .sheet .community-macros input { font-size:14px; min-height:42px }
+.sheet .field input, .sheet .community-macros input { font-size:14px; min-height:42px }
 .photo-field {
   position:relative; display:flex; align-items:center; gap:8px; padding:9px 10px;
   min-height:42px; border-radius:10px; background:var(--surface); color:var(--accent-strong);
@@ -607,8 +607,7 @@
   font-size: 11px;
   font-weight: 500;
 }
-.auto-goals-grid input,
-.auto-goals-selects select {
+.auto-goals-grid input {
   min-width: 0;
   min-height: 36px;
   padding: 6px 8px;
