@@ -78,6 +78,21 @@ header:has(> .icon) {justify-content:flex-start}
 .period {margin-top:12px}
 .water-plot {display:grid;align-items:end;gap:2px;height:68px;margin-top:12px}
 .water-plot i {display:block;width:100%;border-radius:4px;background:var(--accent)}
+.calorie-plot i {background:var(--accent-strong)}
+.progress-macros-row {display:flex;justify-content:space-between;gap:8px;margin-top:10px;color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}
+.progress-macros-row b {color:var(--text);font-weight:500}
+.streak-pill {
+  display:flex;align-items:center;gap:8px;margin-top:12px;padding:9px 12px;
+  border:1px solid var(--border);border-radius:var(--radius-sm);
+  background:var(--surface);color:var(--muted);font-size:13px;font-weight:500;
+}
+.streak-pill.active {
+  border-color:color-mix(in srgb,#d89a42 35%,var(--border));
+  background:color-mix(in srgb,#d89a42 12%,var(--surface));
+  color:var(--text);
+}
+.streak-pill svg {flex:none;color:#d89a42}
+.streak-pill small {margin-left:auto;color:var(--muted);font-size:12px;font-weight:400}
 .weight-plot {width:100%;color:var(--accent-strong);margin-top:12px}
 .record {padding:12px 0;border-top:1px solid var(--border);margin-top:8px}
 .record b {flex:none;font-variant-numeric:tabular-nums}

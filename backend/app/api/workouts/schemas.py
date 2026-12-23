@@ -270,3 +270,26 @@ class SessionExercisePreviousResultOut(PreviousExerciseResultOut):
 class SessionPreviousResultsOut(BaseModel):
     session_id: int
     items: list[SessionExercisePreviousResultOut] = Field(default_factory=list)
+
+
+class ExerciseHistorySetOut(BaseModel):
+    weight: float | None
+    reps: int | None
+
+
+class ExerciseHistoryPointOut(BaseModel):
+    session_id: int
+    date: datetime
+    session_name: str
+    max_weight: float | None
+    best_reps: int | None
+    estimated_1rm: float | None
+    total_volume: float | None
+    working_sets: int
+    sets: list[ExerciseHistorySetOut] = Field(default_factory=list)
+
+
+class ExerciseHistoryOut(BaseModel):
+    exercise_id: int
+    exercise_name: str
+    points: list[ExerciseHistoryPointOut] = Field(default_factory=list)

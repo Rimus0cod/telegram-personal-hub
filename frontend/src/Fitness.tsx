@@ -7,6 +7,8 @@ import { request } from './api/client';
 
 type Weight = {day:string;grams:number};
 type Water = {day:string;ml:number};
+type NutritionDay = {day:string;calories:number;protein:number|null;carbs:number|null;fat:number|null;partial_macros:boolean};
+type StreakData = {current_streak:number;best_streak:number;active_today:boolean};
 type Training = {sessions:{finished:string;seconds:number|null}[];records:{name:string;kg:number}[]};
 
 export function useLocalDay(){
@@ -24,6 +26,22 @@ function Retry({retry}:{retry:()=>void}){
   const {t}=useI18n();
   return <div className="hub-row" role="alert"><span>{t('Не удалось загрузить данные')}</span>
     <button className="secondary-button" onClick={retry}>{t('Повторить')}</button></div>;
+}
+
+export function TodayStreak({day}:{day:string}){
+  const {t,formatNumber:num}=useI18n();
+  const streak=useQuery({
+    queryKey:['progress','streak',day],
+    retry:false,
+    queryFn:({signal})=>request<StreakData>('/progress/streak?day='+day,{signal}),
+  });
+  const data=streak.data;
+  if(!data||data.current_streak<1)return null;
+  return <div className={`streak-pill ${data.active_today?'active':''}`}>
+    <Flame size={15} aria-hidden="true"/>
+    <span>{t('Серия: {n} дн.',{n:num(data.current_streak)})}</span>
+    {data.best_streak>data.current_streak&&<small>{t('Рекорд: {n}',{n:num(data.best_streak)})}</small>}
+  </div>;
 }
 
 export function TodayFood({day,profile,profileError,onOpen}:{
@@ -77,7 +95,7 @@ export function Body({day,profile=false}:{day:string;profile?:boolean}){
   const [draft,setDraft]=useState<string|null>(null);
   const save=useMutation({
     mutationFn:({date,grams}:{date:string;grams:number})=>request<Weight>('/progress/weight/'+date,{method:'PUT',body:JSON.stringify({grams})}),
-    onSuccess:async()=>{await client.invalidateQueries({queryKey:['progress','weight']});setDraft(null)},
+    onSuccess:async()=>{await client.invalidateQueries({queryKey:['progress','weight']});void client.invalidateQueries({queryKey:['progress','streak']});setDraft(null)},
   });
   const kg=Number(draft?.replace(',','.'));
   const valid=kg>=1&&kg<=1000&&/^\d{1,4}([.,]\d{1,3})?$/.test(draft??'');
@@ -117,7 +135,8 @@ export function Progress({day}:{day:string}){
   const [period,setPeriod]=useState<7|14|31>(31);
   const weights=useWeights();
   const water=useQuery({queryKey:['progress','water'],retry:false,queryFn:({signal})=>request<Water[]>('/progress/water',{signal})});
-  const me=useQuery({queryKey:['me'],retry:false,queryFn:({signal})=>request<{water_target_ml?:number}>('/auth/me',{signal})});
+  const nutrition=useQuery({queryKey:['progress','nutrition'],retry:false,queryFn:({signal})=>request<NutritionDay[]>('/progress/nutrition',{signal})});
+  const me=useQuery({queryKey:['me'],retry:false,queryFn:({signal})=>request<{water_target_ml?:number;calorie_target?:number}>('/auth/me',{signal})});
   const training=useQuery({queryKey:['workouts','sessions','history','progress',day],retry:false,
     queryFn:({signal})=>request<Training>('/progress/training',{signal})});
   const start=shift(day,-(period-1));
@@ -134,6 +153,19 @@ export function Progress({day}:{day:string}){
   const waterLogged=waterDays.filter(item=>item.ml>0);
   const waterAvg=waterLogged.length?waterLogged.reduce((s,item)=>s+item.ml,0)/waterLogged.length:0;
   const waterPeak=Math.max(1,waterTarget,...waterDays.map(item=>item.ml));
+  const calorieTarget=me.data?.calorie_target||2000;
+  const calMap=new Map((nutrition.data??[]).map(item=>[item.day,item]));
+  const calDays=days.map(d=>{const row=calMap.get(d);return {day:d,calories:row?.calories??0,protein:row?.protein??null,carbs:row?.carbs??null,fat:row?.fat??null,partial_macros:row?.partial_macros??false}});
+  const calLogged=calDays.filter(item=>item.calories>0);
+  const kcalAvg=calLogged.length?calLogged.reduce((s,item)=>s+item.calories,0)/calLogged.length:0;
+  const calPeak=Math.max(1,calorieTarget,...calDays.map(item=>item.calories));
+  const avgMacro=(key:'protein'|'carbs'|'fat')=>{
+    const vals=calLogged.map(item=>item[key]).filter((v):v is number=>v!==null);
+    return vals.length?Math.round(vals.reduce((s,v)=>s+v,0)/vals.length):null;
+  };
+  const avgP=avgMacro('protein'),avgF=avgMacro('fat'),avgC=avgMacro('carbs');
+  const hasPartialMacros=calLogged.some(item=>item.partial_macros);
+  const macroPrefix=hasPartialMacros?'≥':'';
   const points=weights.data?.filter(w=>days.includes(w.day)).reverse()??[];
   const values=points.map(w=>w.grams);
   const first=days.indexOf(points[0]?.day);
@@ -165,6 +197,23 @@ export function Progress({day}:{day:string}){
             {waterDays.map(item=><i key={item.day} title={`${short(item.day)}: ${(item.ml/1000).toFixed(1)} ${t('л')}`} style={{height:Math.max(2,64*item.ml/waterPeak),opacity:item.ml?1:0.2}}/>)}
           </div>
           <div className="hub-row"><small>{short(start)}</small><small>{t('Дней с водой: {done} из {total}',{done:waterLogged.length,total:period})}</small><small>{short(day)}</small></div>
+        </>}
+    </section>
+    <section className="hub-panel">
+      <div className="hub-row"><b><Flame size={18}/>{t('Питание')}</b>{nutrition.data&&<span>{calLogged.length?`${num(Math.round(kcalAvg))} ${t('ккал/день')}`:`${num(calorieTarget)} ${t('ккал')}`}</span>}</div>
+      {nutrition.isError?<Retry retry={()=>void nutrition.refetch()}/>:nutrition.isLoading?<p>{t('Загрузка…')}</p>:
+        !calLogged.length?<p>{t('Нет записей питания за этот период')}</p>:
+        <>
+          <div className="water-plot calorie-plot" style={{gridTemplateColumns:`repeat(${calDays.length},minmax(0,1fr))`}} aria-label={t('График калорий')}>
+            {calDays.map(item=><i key={item.day} title={`${short(item.day)}: ${num(item.calories)} ${t('ккал')}`} style={{height:Math.max(2,64*item.calories/calPeak),opacity:item.calories?1:0.2}}/>)}
+          </div>
+          <div className="progress-macros-row">
+            <span>{t('Б')} <b>{avgP===null?t('н/д'):`${macroPrefix}${num(avgP)} ${t('г')}`}</b></span>
+            <span>{t('Ж')} <b>{avgF===null?t('н/д'):`${macroPrefix}${num(avgF)} ${t('г')}`}</b></span>
+            <span>{t('У')} <b>{avgC===null?t('н/д'):`${macroPrefix}${num(avgC)} ${t('г')}`}</b></span>
+          </div>
+          {hasPartialMacros&&<small>{t('Часть данных о БЖУ неизвестна')}</small>}
+          <div className="hub-row"><small>{short(start)}</small><small>{t('Дней с записями: {done} из {total}',{done:calLogged.length,total:period})}</small><small>{short(day)}</small></div>
         </>}
     </section>
     <section className="hub-panel">

@@ -130,7 +130,7 @@ docker compose run --rm migrate   # idempotent repeat
 docker compose run --rm backend alembic -c /app/alembic.ini current
 ```
 
-Expected head: `0022_water_logs`. A non-zero migration exit must
+Expected head: `0024_pro_and_ai_usage`. A non-zero migration exit must
 stop the deployment; do not start backend manually or edit a published
 migration. The backend Compose dependency also refuses to start after a failed
 migration. `docker compose up -d` in the next step also runs the one-shot
@@ -164,7 +164,7 @@ Check:
 - `/health` is 200 and reports `{"status":"ok"}`;
 - frontend loads through the HTTPS reverse proxy;
 - `/api/v1` without authorization is 401, not 500;
-- migrations ran once, head is `0022_water_logs`;
+- migrations ran once, head is `0024_pro_and_ai_usage`;
 - bot receives `/start` and opens the Mini App;
 - PostgreSQL and Redis are healthy, no ports are published;
 - logs contain no tokens, passwords or raw initData;

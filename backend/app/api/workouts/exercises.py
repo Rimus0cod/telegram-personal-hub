@@ -1,5 +1,7 @@
 """Exercise library and muscle-group endpoints."""
 
+from datetime import timezone
+
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import Field, field_validator
 from sqlalchemy import and_, func, or_
@@ -13,6 +15,8 @@ from app.models.models import (
     MuscleGroup,
     TemplateExercise,
     User,
+    WorkoutSession,
+    WorkoutSessionExercise,
 )
 
 from .common import (
@@ -26,6 +30,7 @@ from .common import (
     replace_muscle_groups,
 )
 from .schemas import (
+    ExerciseHistoryOut,
     ExerciseListOut,
     ExerciseOut,
     MuscleGroupOut,
@@ -197,6 +202,100 @@ def get_exercise_previous_results(
     exercise = get_exercise(db, user, exercise_id)
     results = get_previous_results_for_exercises(db, user, [exercise.id])
     return results.get(exercise.id) or empty_previous_result(exercise.id)
+
+
+@router.get(
+    "/exercises/{exercise_id}/history",
+    response_model=ExerciseHistoryOut,
+)
+def get_exercise_history(
+    exercise_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+):
+    exercise = get_exercise(db, user, exercise_id)
+    rows = (
+        db.query(WorkoutSessionExercise, WorkoutSession)
+        .join(WorkoutSession, WorkoutSession.id == WorkoutSessionExercise.session_id)
+        .options(selectinload(WorkoutSessionExercise.sets))
+        .filter(
+            WorkoutSession.user_id == user.id,
+            WorkoutSession.status == "completed",
+            WorkoutSession.finished_at.is_not(None),
+            WorkoutSessionExercise.source_exercise_id == exercise.id,
+        )
+        .order_by(WorkoutSession.finished_at.desc(), WorkoutSession.id.desc())
+        .limit(30)
+        .all()
+    )
+    points: list[dict] = []
+    for session_exercise, session in reversed(rows):
+        working = [
+            s for s in sorted(session_exercise.sets, key=lambda x: (x.set_number, x.id))
+            if s.completed and s.set_type != "warmup"
+        ]
+        if not working:
+            continue
+        weighted = [
+            s for s in working if s.actual_weight is not None and s.actual_weight > 0
+        ]
+        if weighted:
+            best_set = max(
+                weighted,
+                key=lambda s: (float(s.actual_weight), int(s.actual_reps or 0)),
+            )
+            max_weight = round(float(best_set.actual_weight), 2)
+            best_reps = best_set.actual_reps
+        else:
+            max_weight = None
+            best_reps = max(
+                (s.actual_reps for s in working if s.actual_reps is not None),
+                default=None,
+            )
+
+        e1rms = [
+            round(float(s.actual_weight) * (1.0 + s.actual_reps / 30.0), 1)
+            for s in working
+            if s.actual_weight is not None
+            and s.actual_weight > 0
+            and s.actual_reps is not None
+            and s.actual_reps > 0
+        ]
+        estimated_1rm = max(e1rms) if e1rms else None
+
+        volumes = [
+            float(s.actual_weight) * s.actual_reps
+            for s in working
+            if s.actual_weight is not None and s.actual_reps is not None
+        ]
+        total_volume = round(sum(volumes), 1) if volumes else None
+
+        finished_at = session.finished_at
+        if finished_at.tzinfo is None:
+            finished_at = finished_at.replace(tzinfo=timezone.utc)
+        points.append({
+            "session_id": session.id,
+            "date": finished_at,
+            "session_name": session.name,
+            "max_weight": max_weight,
+            "best_reps": best_reps,
+            "estimated_1rm": estimated_1rm,
+            "total_volume": total_volume,
+            "working_sets": len(working),
+            "sets": [
+                {
+                    "weight": None if s.actual_weight is None else round(float(s.actual_weight), 2),
+                    "reps": s.actual_reps,
+                }
+                for s in working
+            ],
+        })
+
+    return {
+        "exercise_id": exercise.id,
+        "exercise_name": exercise.name,
+        "points": points,
+    }
 
 
 @router.post("/exercises", status_code=201, response_model=ExerciseOut)

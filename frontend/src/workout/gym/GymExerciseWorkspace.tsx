@@ -1,6 +1,16 @@
-import { History, Plus, RefreshCw } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import {
+  ArrowLeft,
+  ArrowLeftRight,
+  ArrowRight,
+  History,
+  Plus,
+  RefreshCw,
+  TrendingUp,
+} from 'lucide-react';
 import { useI18n } from '../../i18n-provider';
 import { hasCanonicalSystemExerciseName, localizeExerciseName } from '../exerciseI18n';
+import ExerciseProgressChart from '../ExerciseProgressChart';
 import { formatReps, formatRir, formatRpe, formatWeight } from '../format';
 import { SESSION_EXERCISE_STATUS_LABELS, labelFor } from '../labels';
 import type { SessionExercise, SessionExercisePreviousResult } from '../types';
@@ -59,6 +69,12 @@ export interface GymExerciseWorkspaceProps {
   onDeleteSet?: (setId: number) => void;
   onReconcileDeleteSet?: (setId: number) => void;
   onDismissDeleteSetError?: (setId: number) => void;
+  canMoveEarlier?: boolean;
+  canMoveLater?: boolean;
+  isReordering?: boolean;
+  onMoveEarlier?: () => void;
+  onMoveLater?: () => void;
+  onRequestReplace?: () => void;
 }
 
 export default function GymExerciseWorkspace({
@@ -85,8 +101,18 @@ export default function GymExerciseWorkspace({
   onDeleteSet,
   onReconcileDeleteSet,
   onDismissDeleteSetError,
+  canMoveEarlier = false,
+  canMoveLater = false,
+  isReordering = false,
+  onMoveEarlier,
+  onMoveLater,
+  onRequestReplace,
 }: GymExerciseWorkspaceProps) {
   const { t, language, formatDate, formatNumber } = useI18n();
+  const [progressOpen, setProgressOpen] = useState(false);
+  useEffect(() => {
+    setProgressOpen(false);
+  }, [exercise.id]);
   const fallbackSystemIds = useSystemExerciseIds(
     systemExerciseIds === undefined &&
       exercise.source_exercise_id !== null &&
@@ -127,6 +153,73 @@ export default function GymExerciseWorkspace({
         <p className="workout-meta">
           {t('Целевых подходов: {count}', { count: formatNumber(sortedSets.length) })}
         </p>
+
+        {(onMoveEarlier || onMoveLater || onRequestReplace || exercise.source_exercise_id !== null) && (
+          <div className="gym-exercise-tools">
+            {onMoveEarlier && (
+              <button
+                type="button"
+                className="secondary-button compact gym-touch-target"
+                disabled={
+                  !canMoveEarlier ||
+                  isReordering ||
+                  isClosing ||
+                  isRateLimited ||
+                  isMetadataUnrecoverable
+                }
+                aria-label={t('Переместить раньше')}
+                title={t('Переместить раньше')}
+                onClick={onMoveEarlier}
+              >
+                <ArrowLeft size={14} />
+              </button>
+            )}
+            {onMoveLater && (
+              <button
+                type="button"
+                className="secondary-button compact gym-touch-target"
+                disabled={
+                  !canMoveLater ||
+                  isReordering ||
+                  isClosing ||
+                  isRateLimited ||
+                  isMetadataUnrecoverable
+                }
+                aria-label={t('Переместить позже')}
+                title={t('Переместить позже')}
+                onClick={onMoveLater}
+              >
+                <ArrowRight size={14} />
+              </button>
+            )}
+            {onRequestReplace && (
+              <button
+                type="button"
+                className="secondary-button compact gym-touch-target"
+                disabled={isClosing || isRateLimited || isMetadataUnrecoverable}
+                onClick={onRequestReplace}
+              >
+                <ArrowLeftRight size={14} />
+                <span>{t('Заменить')}</span>
+              </button>
+            )}
+            {exercise.source_exercise_id !== null && (
+              <button
+                type="button"
+                className={`secondary-button compact gym-touch-target ${progressOpen ? 'active' : ''}`}
+                aria-pressed={progressOpen}
+                onClick={() => setProgressOpen((open) => !open)}
+              >
+                <TrendingUp size={14} />
+                <span>{t('Прогресс')}</span>
+              </button>
+            )}
+          </div>
+        )}
+
+        {progressOpen && exercise.source_exercise_id !== null && (
+          <ExerciseProgressChart exerciseId={exercise.source_exercise_id} compact />
+        )}
 
         {exercise.notes && <p className="workout-muted">{exercise.notes}</p>}
 

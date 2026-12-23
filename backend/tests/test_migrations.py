@@ -16,7 +16,7 @@ import pytest
 
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
-HEAD = "0022_water_logs"
+HEAD = "0024_pro_and_ai_usage"
 LEGACY_REVISION = "0002_add_last_city"
 
 
@@ -849,6 +849,10 @@ _EXPECTED_SCHEMA = {
             "carbs_target": ("INTEGER", False, "250"),
             "fat_target": ("INTEGER", False, "70"),
             "water_target_ml": ("INTEGER", False, "2200"),
+            "evening_reminder_hour": ("INTEGER", True, None),
+            "reminder_tz_offset_min": ("INTEGER", False, "120"),
+            "last_reminder_day": ("VARCHAR(10)", True, None),
+            "pro_until": ("DATETIME", True, None),
             "created_at": ("DATETIME", False, None),
         },
         "indexes": {
@@ -907,6 +911,18 @@ _EXPECTED_SCHEMA = {
             "ml": ("INTEGER", False, "0"),
         },
         "indexes": {"uq_water_logs_user_day": (("user_id", "day"), True)},
+    },
+    "ai_usage_events": {
+        "columns": {
+            "id": ("INTEGER", False, None),
+            "user_id": ("INTEGER", False, None),
+            "kind": ("VARCHAR(24)", False, None),
+            "created_at": ("DATETIME", False, None),
+        },
+        "indexes": {
+            "ix_ai_usage_events_user_created": (("user_id", "created_at"), False),
+            "ix_ai_usage_events_created": (("created_at",), False),
+        },
     },
     "body_weights": {
         "columns": {
@@ -2721,6 +2737,10 @@ _PG_EXPECTED_SCHEMA = {
             "carbs_target": ("INTEGER", False, "250"),
             "fat_target": ("INTEGER", False, "70"),
             "water_target_ml": ("INTEGER", False, "2200"),
+            "evening_reminder_hour": ("INTEGER", True, None),
+            "reminder_tz_offset_min": ("INTEGER", False, "120"),
+            "last_reminder_day": ("VARCHAR(10)", True, None),
+            "pro_until": ("TIMESTAMP WITH TIME ZONE", True, None),
             "created_at": ("TIMESTAMP WITH TIME ZONE", False, None),
         },
         "indexes": {
@@ -2779,6 +2799,18 @@ _PG_EXPECTED_SCHEMA = {
             "ml": ("INTEGER", False, "0"),
         },
         "indexes": {"uq_water_logs_user_day": (("user_id", "day"), True)},
+    },
+    "ai_usage_events": {
+        "columns": {
+            "id": ("INTEGER", False, "<sequence>"),
+            "user_id": ("INTEGER", False, None),
+            "kind": ("VARCHAR(24)", False, None),
+            "created_at": ("TIMESTAMP WITH TIME ZONE", False, None),
+        },
+        "indexes": {
+            "ix_ai_usage_events_user_created": (("user_id", "created_at"), False),
+            "ix_ai_usage_events_created": (("created_at",), False),
+        },
     },
     "body_weights": {
         "columns": {

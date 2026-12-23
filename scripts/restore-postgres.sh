@@ -194,29 +194,33 @@ case "$head" in
         required_tables="$CORE_TABLES $NUTRITION_TABLES catalog_foods $GLOBAL_TABLES recipe_details food_search_terms personal_foods $PLANNER_TABLES $WORKOUT_TABLES $SNAPSHOT_TABLES $SESSION_TABLES alembic_version"
         required_indexes="$SESSION_0017_INDEXES"
         ;;
-    0018_session_integrity|0019_mobile_auth_sessions|0020_body_weights|0021_food_favorites|0022_water_logs)
+    0018_session_integrity|0019_mobile_auth_sessions|0020_body_weights|0021_food_favorites|0022_water_logs|0023_evening_reminders|0024_pro_and_ai_usage)
         required_tables="$CORE_TABLES $NUTRITION_TABLES catalog_foods $GLOBAL_TABLES recipe_details food_search_terms personal_foods $PLANNER_TABLES $WORKOUT_TABLES $SNAPSHOT_TABLES $SESSION_TABLES alembic_version"
         required_indexes="$SESSION_INDEXES"
         if [ "$head" != "0018_session_integrity" ]; then
             required_tables="$required_tables mobile_auth_challenges user_sessions"
             required_indexes="$required_indexes mobile_auth_challenges:ix_mobile_auth_challenges_challenge_id mobile_auth_challenges:ix_mobile_auth_challenges_nonce_hash mobile_auth_challenges:ix_mobile_auth_challenges_user_id user_sessions:ix_user_sessions_user_id user_sessions:ix_user_sessions_access_token_hash user_sessions:ix_user_sessions_refresh_token_hash user_sessions:ix_user_sessions_previous_refresh_token_hash"
         fi
-        if [ "$head" = "0020_body_weights" ] || [ "$head" = "0021_food_favorites" ] || [ "$head" = "0022_water_logs" ]; then
+        if [ "$head" = "0020_body_weights" ] || [ "$head" = "0021_food_favorites" ] || [ "$head" = "0022_water_logs" ] || [ "$head" = "0023_evening_reminders" ] || [ "$head" = "0024_pro_and_ai_usage" ]; then
             required_tables="$required_tables body_weights"
             required_indexes="$required_indexes body_weights:uq_body_weights_user_day"
         fi
-        if [ "$head" = "0021_food_favorites" ] || [ "$head" = "0022_water_logs" ]; then
+        if [ "$head" = "0021_food_favorites" ] || [ "$head" = "0022_water_logs" ] || [ "$head" = "0023_evening_reminders" ] || [ "$head" = "0024_pro_and_ai_usage" ]; then
             required_tables="$required_tables food_favorites"
             required_indexes="$required_indexes food_favorites:uq_favorite_user_key"
         fi
-        if [ "$head" = "0022_water_logs" ]; then
+        if [ "$head" = "0022_water_logs" ] || [ "$head" = "0023_evening_reminders" ] || [ "$head" = "0024_pro_and_ai_usage" ]; then
             required_tables="$required_tables water_logs"
             required_indexes="$required_indexes water_logs:uq_water_logs_user_day"
+        fi
+        if [ "$head" = "0024_pro_and_ai_usage" ]; then
+            required_tables="$required_tables ai_usage_events"
+            required_indexes="$required_indexes ai_usage_events:ix_ai_usage_events_user_created ai_usage_events:ix_ai_usage_events_created"
         fi
         verify_session_integrity=yes
         ;;
     *)
-        echo "Restore verification failed: unsupported Alembic revision '$head' (supported: 0002_add_last_city, 0003_nutrition_schema, 0004_focus_session_client_id, 0005_catalog_foods, 0006_global_catalog, 0007_catalog_cleanup, 0008_multilingual_search, 0009_recipe_composition, 0010_personal_foods, 0011_personal_food_nulls, 0012_meal_nullable_macros, 0013_daily_planner, 0014_workout_foundation, 0015_workout_weekly_snapshots, 0016_workout_integrity, 0017_workout_sessions, 0018_session_integrity, 0019_mobile_auth_sessions, 0020_body_weights, 0021_food_favorites, 0022_water_logs)" >&2
+        echo "Restore verification failed: unsupported Alembic revision '$head' (supported: 0002_add_last_city, 0003_nutrition_schema, 0004_focus_session_client_id, 0005_catalog_foods, 0006_global_catalog, 0007_catalog_cleanup, 0008_multilingual_search, 0009_recipe_composition, 0010_personal_foods, 0011_personal_food_nulls, 0012_meal_nullable_macros, 0013_daily_planner, 0014_workout_foundation, 0015_workout_weekly_snapshots, 0016_workout_integrity, 0017_workout_sessions, 0018_session_integrity, 0019_mobile_auth_sessions, 0020_body_weights, 0021_food_favorites, 0022_water_logs, 0023_evening_reminders, 0024_pro_and_ai_usage)" >&2
         exit 1
         ;;
 esac

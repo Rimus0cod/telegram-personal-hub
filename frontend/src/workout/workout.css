@@ -1370,3 +1370,43 @@ main.workout-main-fullscreen:has(.gym-exercise-strip) {
 .workout-active-screen:has(input:focus,textarea:focus) .gym-exercise-strip { position:static }
 .workout-active-screen:has(input:focus,textarea:focus) { padding-bottom:var(--ime-bottom) }
 .gym-set-row :is(input,textarea) { scroll-margin-block:150px 100px }
+
+.gym-exercise-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 8px 0 10px;
+}
+.gym-exercise-tools .secondary-button.active {
+  border-color: var(--accent);
+  color: var(--accent-strong);
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+}
+.exercise-progress-card {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--surface) 70%, var(--bg));
+}
+.exercise-progress-card.is-compact {
+  margin: 4px 0 10px;
+  padding: 10px;
+}
+.exercise-progress-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.exercise-history-list {
+  display: grid;
+  gap: 4px;
+  margin-top: 4px;
+}
+.exercise-history-row {
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+  font-variant-numeric: tabular-nums;
+}

@@ -3,7 +3,9 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useVisibleWorkout } from '../native/homeWidgets';
 import { Ban, CheckCircle2, Plus, RefreshCw } from 'lucide-react';
 import { useTelegramBackButton } from '../api/telegram';
+import { friendlyError } from '../i18n';
 import { useI18n } from '../i18n-provider';
+import { reorderSessionExercises } from './api';
 import { hasCanonicalSystemExerciseName } from './exerciseI18n';
 import { formatSessionPlannedVolume, formatVolumeSummary } from './format';
 import { workoutKeys } from './queryKeys';
@@ -62,6 +64,9 @@ export default function ActiveSessionScreen({
   const queryClient = useQueryClient();
   const [confirmation, setConfirmation] = useState<SessionConfirmation | null>(null);
   const [addExerciseOpen, setAddExerciseOpen] = useState(false);
+  const [replacingExercise, setReplacingExercise] = useState<SessionExercise | null>(null);
+  const [reordering, setReordering] = useState(false);
+  const [reorderError, setReorderError] = useState<string | null>(null);
 
   const confirmLockSessionIdRef = useRef<number | null>(null);
   const dialogRef = useRef<HTMLElement | null>(null);
@@ -117,6 +122,8 @@ export default function ActiveSessionScreen({
   useEffect(() => {
     setSelectedExerciseId(getDefaultExerciseId(sortSessionExercises(gym.effectiveSession.exercises)));
     setAddExerciseOpen(false);
+    setReplacingExercise(null);
+    setReorderError(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session.id]);
 
@@ -347,6 +354,48 @@ export default function ActiveSessionScreen({
     [queryClient, session.id],
   );
 
+  const handleExerciseReplaced = useCallback(
+    (_updated: SessionExercise) => {
+      setReplacingExercise(null);
+      void queryClient.invalidateQueries({ queryKey: workoutKeys.sessions.active() });
+      void queryClient.invalidateQueries({
+        queryKey: workoutKeys.sessions.previousResults(session.id),
+      });
+    },
+    [queryClient, session.id],
+  );
+
+  const handleMoveExercise = useCallback(
+    async (exerciseId: number, direction: -1 | 1) => {
+      if (reordering) return;
+      const idx = sortedExercises.findIndex((item) => item.id === exerciseId);
+      const nextIdx = idx + direction;
+      if (idx < 0 || nextIdx < 0 || nextIdx >= sortedExercises.length) return;
+      const nextOrder = [...sortedExercises];
+      const [moved] = nextOrder.splice(idx, 1);
+      nextOrder.splice(nextIdx, 0, moved);
+      setReordering(true);
+      setReorderError(null);
+      try {
+        const updatedSession = await reorderSessionExercises(
+          effectiveSession.id,
+          nextOrder.map((item) => item.id),
+        );
+        queryClient.setQueryData(workoutKeys.sessions.active(), updatedSession);
+        void queryClient.invalidateQueries({ queryKey: workoutKeys.sessions.active() });
+      } catch (err) {
+        setReorderError(friendlyError(err, t));
+      } finally {
+        setReordering(false);
+      }
+    },
+    [effectiveSession.id, queryClient, reordering, sortedExercises, t],
+  );
+
+  const activeExerciseIndex = activeExercise
+    ? sortedExercises.findIndex((item) => item.id === activeExercise.id)
+    : -1;
+
   const canAddExercise =
     !gym.isClosing &&
     !gym.isRateLimited &&
@@ -475,10 +524,13 @@ export default function ActiveSessionScreen({
         exercises={sortedExercises}
         selectedExerciseId={activeExercise?.id ?? null}
         systemExerciseIds={systemExerciseIds}
-        onSelectExercise={setSelectedExerciseId}
+        onSelectExercise={(id) => {
+          setSelectedExerciseId(id);
+          setReplacingExercise(null);
+        }}
       />
 
-      {!addExerciseOpen && (
+      {!addExerciseOpen && !replacingExercise && (
         <button
           type="button"
           className="secondary-button workout-action-button"
@@ -497,6 +549,23 @@ export default function ActiveSessionScreen({
           onAdded={handleExerciseAdded}
           onClose={() => setAddExerciseOpen(false)}
         />
+      )}
+
+      {replacingExercise && (
+        <GymAddExercisePanel
+          sessionId={effectiveSession.id}
+          disabled={!canAddExercise}
+          replaceExercise={replacingExercise}
+          onAdded={handleExerciseAdded}
+          onReplaced={handleExerciseReplaced}
+          onClose={() => setReplacingExercise(null)}
+        />
+      )}
+
+      {reorderError && (
+        <div className="workout-error-banner" role="alert">
+          <span>{reorderError}</span>
+        </div>
       )}
 
       {activeExercise && (
@@ -524,6 +593,17 @@ export default function ActiveSessionScreen({
           onDeleteSet={handleDeleteSet}
           onReconcileDeleteSet={handleReconcileDeleteSet}
           onDismissDeleteSetError={gym.dismissDeleteSetError}
+          canMoveEarlier={activeExerciseIndex > 0}
+          canMoveLater={
+            activeExerciseIndex >= 0 && activeExerciseIndex < sortedExercises.length - 1
+          }
+          isReordering={reordering}
+          onMoveEarlier={() => void handleMoveExercise(activeExercise.id, -1)}
+          onMoveLater={() => void handleMoveExercise(activeExercise.id, 1)}
+          onRequestReplace={() => {
+            setAddExerciseOpen(false);
+            setReplacingExercise(activeExercise);
+          }}
         />
       )}
 

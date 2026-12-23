@@ -12,6 +12,7 @@ import {
   updateExercise,
 } from './api';
 import { localizeExerciseDescription, localizeExerciseName } from './exerciseI18n';
+import ExerciseProgressChart from './ExerciseProgressChart';
 import {
   EQUIPMENT_LABELS,
   EQUIPMENT_OPTIONS,
@@ -306,6 +307,8 @@ export default function WorkoutLibrary({ initData }: WorkoutLibraryProps) {
                   ) || t('Описание пока не добавлено.')}
                 </p>
               </div>
+
+              <ExerciseProgressChart exerciseId={exercise.id} />
 
               {!exercise.is_system && (
                 <div className="workout-card-actions">

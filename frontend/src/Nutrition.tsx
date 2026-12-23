@@ -85,7 +85,7 @@ function parseNutritionText(text:string){
  return {kcal:find([/ккал|kcal|калор|energy|енерг/]),protein:find([/белк|білк|protein|proteins/]),carbs:find([/углев|вуглев|carbohyd|carb/]),fat:find([/жир|fat|lipid/])};
 }
 export default function Nutrition({request,initData,setNotice,widgetLink,openGoals}:{openGoals?:boolean;request:(path:string,options?:RequestOptions)=>Promise<any>,initData:string,setNotice:(v:string)=>void,widgetLink?:{target:string}|null}){
- const qc=useQueryClient(),today=new Date(),[weekOffset,setWeekOffset]=useState(0),[selected,setSelected]=useState(iso(today)),[target,setTarget]=useState(2000),[proteinTarget,setProteinTarget]=useState(120),[carbsTarget,setCarbsTarget]=useState(250),[fatTarget,setFatTarget]=useState(70),[search,setSearch]=useState(''),[remoteSearch,setRemoteSearch]=useState(''),[foodCategory,setFoodCategory]=useState('Все'),[mealType,setMealType]=useState('lunch'),[ingredients,setIngredients]=useState<Ingredient[]>([]),[grams,setGrams]=useState(100),[composer,setComposer]=useState(false),[mealName,setMealName]=useState(''),[customName,setCustomName]=useState(''),[customKcal,setCustomKcal]=useState(''),[portionDraft,setPortionDraft]=useState<Record<number,string>>({}),[recipePortions,setRecipePortions]=useState<Record<number,string>>({}),[copyDayOpen,setCopyDayOpen]=useState(false),[copyDayError,setCopyDayError]=useState('');
+ const qc=useQueryClient(),today=new Date(),[weekOffset,setWeekOffset]=useState(0),[selected,setSelected]=useState(iso(today)),[target,setTarget]=useState(2000),[proteinTarget,setProteinTarget]=useState(120),[carbsTarget,setCarbsTarget]=useState(250),[fatTarget,setFatTarget]=useState(70),[search,setSearch]=useState(''),[remoteSearch,setRemoteSearch]=useState(''),[foodCategory,setFoodCategory]=useState('Все'),[mealType,setMealType]=useState('lunch'),[ingredients,setIngredients]=useState<Ingredient[]>([]),[grams,setGrams]=useState(100),[composer,setComposer]=useState(false),[mealName,setMealName]=useState(''),[customName,setCustomName]=useState(''),[customKcal,setCustomKcal]=useState(''),[portionDraft,setPortionDraft]=useState<Record<number,string>>({}),[recipePortions,setRecipePortions]=useState<Record<number,string>>({}),[copyDayOpen,setCopyDayOpen]=useState(false),[copyMealType,setCopyMealType]=useState<string|null>(null),[copyDayError,setCopyDayError]=useState('');
  const [macroPercents,setMacroPercents]=useState<MacroPercentages>(DEFAULT_MACRO_PERCENTAGES);
  const [autoMacros,setAutoMacros]=useState(true);
  const [goalMode,setGoalMode]=useState<'manual'|'auto'>('manual');
@@ -140,14 +140,16 @@ export default function Nutrition({request,initData,setNotice,widgetLink,openGoa
  useEffect(()=>{if(!composer&&!scannerSheetOpen){setScannerOpen(false)}if(!composer){setRecipeNotice('')}},[composer,scannerSheetOpen]);
  const videoRef=useRef<HTMLVideoElement>(null),[scannerOpen,setScannerOpen]=useState(false),[barcode,setBarcode]=useState(''),[barcodeBusy,setBarcodeBusy]=useState(false),[barcodeMessage,setBarcodeMessage]=useState(''),[extraFoods,setExtraFoods]=useState<Food[]>([]),[quickGrams,setQuickGrams]=useState(100);
  const [addProductOpen,setAddProductOpen]=useState(false),[productName,setProductName]=useState(''),[productBrand,setProductBrand]=useState(''),[productMacros,setProductMacros]=useState({kcal:'',protein:'',carbs:'',fat:''}),[nutritionPhoto,setNutritionPhoto]=useState<File|null>(null),[frontPhoto,setFrontPhoto]=useState<File|null>(null),[ocrText,setOcrText]=useState(''),[ocrBusy,setOcrBusy]=useState(false),[personalFormOpen,setPersonalFormOpen]=useState(false),[pfError,setPfError]=useState('');
- const start=monday(today);start.setDate(start.getDate()+weekOffset*7);const end=new Date(start);end.setDate(end.getDate()+6);const days=Array.from({length:7},(_,i)=>{const d=new Date(start);d.setDate(d.getDate()+i);return d});
- const data=useQuery({queryKey:['nutrition',iso(start)],queryFn:()=>request(`/nutrition?from=${iso(start)}&to=${iso(end)}`) as Promise<Meal[]>,enabled:!!initData});
+ const start=monday(today);start.setDate(start.getDate()+weekOffset*7);const fetchStart=new Date(start);fetchStart.setDate(fetchStart.getDate()-1);const end=new Date(start);end.setDate(end.getDate()+6);const days=Array.from({length:7},(_,i)=>{const d=new Date(start);d.setDate(d.getDate()+i);return d});
+ const prevDay=iso(new Date(new Date(`${selected}T12:00:00`).getTime()-86400000));
+ const data=useQuery({queryKey:['nutrition',iso(start)],queryFn:()=>request(`/nutrition?from=${iso(fetchStart)}&to=${iso(end)}`) as Promise<Meal[]>,enabled:!!initData});
  const profile=useQuery({queryKey:['me'],queryFn:()=>request('/auth/me'),enabled:!!initData});
  const waterQuery=useQuery({queryKey:['progress','water'],queryFn:()=>request('/progress/water') as Promise<WaterRow[]>,enabled:!!initData,retry:false});
  const weightsQuery=useQuery({queryKey:['progress','weight'],queryFn:()=>request('/progress/weight') as Promise<{day:string;grams:number}[]>,enabled:!!initData&&goalMode==='auto',retry:false});
  useEffect(()=>{if(profile.data){setTarget(profile.data.calorie_target||2000);setProteinTarget(profile.data.protein_target||120);setCarbsTarget(profile.data.carbs_target||250);setFatTarget(profile.data.fat_target||70);setWaterTarget(profile.data.water_target_ml||2200)}},[profile.data]);
  useEffect(()=>{const latest=weightsQuery.data?.[0];if(latest)setBodyWeight(String(Math.round(latest.grams/100)/10))},[weightsQuery.data]);
- const addWater=useMutation({mutationFn:(delta_ml:number)=>request(`/progress/water/${selected}/add`,{method:'POST',body:JSON.stringify({delta_ml})}) as Promise<WaterRow>,onSuccess:(res,delta_ml)=>{upsertWaterCache(qc,res);setNotice(delta_ml>0?t('+{ml} мл воды',{ml:delta_ml}):t('Вода обновлена'))},onError:()=>setNotice(t('Не удалось сохранить воду'))});
+ const invalidateNutritionProgress=()=>{void qc.invalidateQueries({queryKey:['nutrition']});void qc.invalidateQueries({queryKey:['progress','nutrition']});void qc.invalidateQueries({queryKey:['progress','streak']})};
+ const addWater=useMutation({mutationFn:(delta_ml:number)=>request(`/progress/water/${selected}/add`,{method:'POST',body:JSON.stringify({delta_ml})}) as Promise<WaterRow>,onSuccess:(res,delta_ml)=>{upsertWaterCache(qc,res);void qc.invalidateQueries({queryKey:['progress','streak']});setNotice(delta_ml>0?t('+{ml} мл воды',{ml:delta_ml}):t('Вода обновлена'))},onError:()=>setNotice(t('Не удалось сохранить воду'))});
  const saveTarget=useMutation({mutationFn:(payload:any)=>request('/auth/preferences',{method:'PATCH',body:JSON.stringify(payload)}),onSuccess:()=>{qc.invalidateQueries({queryKey:['me']});setNotice(t('Цели сохранены'))},onError:(e:any)=>setNotice(t('Не удалось сохранить цели: {error}',{error:friendlyError(e,t)}))});
  const saved=useQuery({queryKey:['nutrition-recipes'],queryFn:()=>request('/nutrition/recipes') as Promise<SavedRecipe[]>,enabled:!!initData});
  useEffect(()=>{const timer=setTimeout(()=>setRemoteSearch(search.trim()),450);return()=>clearTimeout(timer)},[search]);
@@ -161,13 +163,14 @@ export default function Nutrition({request,initData,setNotice,widgetLink,openGoa
  const serverFoods=useMemo(()=>((serverSearch.data?.items||[]).map(mapCatalogItem).filter(Boolean) as Food[]),[serverSearch.data]);
  const personalFoods=useMemo(()=>((personalFoodsQuery.data||[]).map(mapCatalogItem).filter(Boolean) as Food[]),[personalFoodsQuery.data]);
  const savePersonalFood=useMutation({mutationFn:(payload:any)=>request('/nutrition/personal-foods',{method:'POST',body:JSON.stringify(payload)}),onSuccess:(saved:any)=>{qc.invalidateQueries({queryKey:['personal-foods']});const food=mapCatalogItem(saved);if(food){setExtraFoods(x=>[food,...x.filter(item=>item.name!==food.name)]);setQuickFood(food);setAddOpen(true);setComposer(false);setPersonalFormOpen(false);setScannerOpen(false)}setProductName('');setProductBrand('');setProductMacros({kcal:'',protein:'',carbs:'',fat:''});setNotice(t('Продукт сохранён в «Мои продукты»'))},onError:(e:any)=>setPfError(friendlyError(e,t))});
- const add=useMutation({mutationFn:(meal:any)=>request('/nutrition',{method:'POST',body:JSON.stringify(meal)}),onSuccess:()=>{qc.invalidateQueries({queryKey:['nutrition']});setComposer(false);setAddOpen(false);setQuickFood(null);setIngredients([]);setMealName('');setSearch('');setNotice(t('Добавлено в дневник'))},onError:(e:any)=>(composer?setRecipeNotice:setNotice)(t('Не удалось сохранить блюдо: {error}',{error:friendlyError(e,t)}))});
- const remove=useMutation({mutationFn:(id:number)=>request(`/nutrition/${id}`,{method:'DELETE'}),onSuccess:()=>qc.invalidateQueries({queryKey:['nutrition']})});
+ const add=useMutation({mutationFn:(meal:any)=>request('/nutrition',{method:'POST',body:JSON.stringify(meal)}),onSuccess:()=>{invalidateNutritionProgress();setComposer(false);setAddOpen(false);setQuickFood(null);setIngredients([]);setMealName('');setSearch('');setNotice(t('Добавлено в дневник'))},onError:(e:any)=>(composer?setRecipeNotice:setNotice)(t('Не удалось сохранить блюдо: {error}',{error:friendlyError(e,t)}))});
+ const remove=useMutation({mutationFn:(id:number)=>request(`/nutrition/${id}`,{method:'DELETE'}),onSuccess:()=>invalidateNutritionProgress()});
  const saveSavedRecipe=useMutation({mutationFn:(payload:any)=>request('/nutrition/recipes',{method:'POST',body:JSON.stringify(payload)}),onSuccess:()=>{qc.invalidateQueries({queryKey:['nutrition-recipes']});setRecipeNotice(t('Рецепт сохранён — он появится в «Мои блюда»'))},onError:(e:any)=>setRecipeNotice(t('Не удалось сохранить рецепт: {error}',{error:friendlyError(e,t)}))});
  const deleteSavedRecipe=useMutation({mutationFn:(id:number)=>request(`/nutrition/recipes/${id}`,{method:'DELETE'}),onSuccess:()=>qc.invalidateQueries({queryKey:['nutrition-recipes']})});
- const updatePortion=useMutation({mutationFn:({id,serving_grams}:any)=>request(`/nutrition/${id}`,{method:'PATCH',body:JSON.stringify({serving_grams})}),onSuccess:()=>qc.invalidateQueries({queryKey:['nutrition']}),onError:()=>setNotice(t('Не удалось сохранить порцию')),onSettled:(_result,_error,{id,serving_grams})=>setPortionDraft(v=>{if(Number(v[id])!==serving_grams)return v;const next={...v};delete next[id];return next})});
- const copyDay=useMutation({mutationFn:(target_day:string)=>request('/nutrition/copy-day',{method:'POST',body:JSON.stringify({source_day:selected,target_day})}),onSuccess:(result:any)=>{qc.invalidateQueries({queryKey:['nutrition']});setNotice(t('Скопировано блюд: {count}',{count:result.copied}));setCopyDayOpen(false);setCopyDayError('')},onError:(e:any)=>{setCopyDayError(friendlyError(e,t));setNotice(t('Не удалось скопировать день: {error}',{error:friendlyError(e,t)}))}});
-  const dayMeals=(data.data||[]).filter(m=>m.day===selected),savedRecipes=saved.data||[];
+ const updatePortion=useMutation({mutationFn:({id,serving_grams}:any)=>request(`/nutrition/${id}`,{method:'PATCH',body:JSON.stringify({serving_grams})}),onSuccess:()=>invalidateNutritionProgress(),onError:()=>setNotice(t('Не удалось сохранить порцию')),onSettled:(_result,_error,{id,serving_grams})=>setPortionDraft(v=>{if(Number(v[id])!==serving_grams)return v;const next={...v};delete next[id];return next})});
+ const copyDay=useMutation({mutationFn:({source_day,target_day,meal_type}:{source_day?:string;target_day:string;meal_type?:string|null})=>request('/nutrition/copy-day',{method:'POST',body:JSON.stringify({source_day:source_day||selected,target_day,...(meal_type?{meal_type}:{})})}),onSuccess:(result:any)=>{invalidateNutritionProgress();setNotice(t('Скопировано блюд: {count}',{count:result.copied}));setCopyDayOpen(false);setCopyMealType(null);setCopyDayError('')},onError:(e:any)=>{setCopyDayError(friendlyError(e,t));setNotice(t('Не удалось скопировать день: {error}',{error:friendlyError(e,t)}))}});
+ const dayMeals=(data.data||[]).filter(m=>m.day===selected),savedRecipes=saved.data||[];
+ const yesterdayRepeatable=mealTypes.filter(([type])=>!dayMeals.some(m=>m.meal_type===type)&&(data.data||[]).some(m=>m.day===prevDay&&m.meal_type===type));
   const dayWaterMl=waterQuery.data?.find(w=>w.day===selected)?.ml??0;
   const recentFoods=useMemo(()=>{
    const counts=new Map<string,number>();
@@ -270,7 +273,7 @@ export default function Nutrition({request,initData,setNotice,widgetLink,openGoa
  }
  async function confirmQuickFood(food:Food,grams:number){const resolved=await persistExternalFood(food);if(resolved)quickAdd(resolved,grams)}
  function addSaved(r:SavedRecipe){const base=r.ingredients.reduce((s,i)=>s+i.grams,0),portion=Number(recipePortions[r.id]||base),ratio=portion/Math.max(1,base),part=(values:(number|null)[])=>values.some(v=>v==null)?null:values.reduce<number>((s,v)=>s+(v as number),0),sum={calories:r.ingredients.reduce((s,i)=>s+i.kcal*i.grams/100,0),protein:part(r.ingredients.map(i=>i.p==null?null:i.p*i.grams/100)),carbs:part(r.ingredients.map(i=>i.c==null?null:i.c*i.grams/100)),fat:part(r.ingredients.map(i=>i.f==null?null:i.f*i.grams/100))};add.mutate({day:selected,meal_type:r.meal_type,name:r.name,calories:Math.round(sum.calories*ratio),protein:sum.protein==null?null:+(sum.protein*ratio).toFixed(1),carbs:sum.carbs==null?null:+(sum.carbs*ratio).toFixed(1),fat:sum.fat==null?null:+(sum.fat*ratio).toFixed(1),ingredients:r.ingredients.map(i=>`${i.name} — ${Math.round(i.grams*ratio)} г`).join(', '),serving_grams:portion})}
- function exportCsv(){const rows=[[t('Дата'),t('Приём пищи'),t('Блюдо'),t('Граммы'),t('Ккал'),t('Белки, г'),t('Углеводы, г'),t('Жиры, г'),t('Состав')],...((data.data||[]).map(m=>[m.day,t(mealTypes.find(([type])=>type===m.meal_type)?.[1]||m.meal_type),m.name,m.serving_grams,m.calories,m.protein??'',m.carbs??'',m.fat??'',m.ingredients||'']))];const csv=buildCsv(rows);const filename=`nutrition-${iso(start)}-${iso(end)}.csv`;void shareFileNative(filename,'text/csv;charset=utf-8',csv).then(handled=>{if(handled)return;const url=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download=filename;a.click();URL.revokeObjectURL(url)}).catch(()=>setNotice(t('Не удалось экспортировать CSV')))}
+ function exportCsv(){const weekMeals=(data.data||[]).filter(m=>m.day>=iso(start)&&m.day<=iso(end));const rows=[[t('Дата'),t('Приём пищи'),t('Блюдо'),t('Граммы'),t('Ккал'),t('Белки, г'),t('Углеводы, г'),t('Жиры, г'),t('Состав')],...(weekMeals.map(m=>[m.day,t(mealTypes.find(([type])=>type===m.meal_type)?.[1]||m.meal_type),m.name,m.serving_grams,m.calories,m.protein??'',m.carbs??'',m.fat??'',m.ingredients||'']))];const csv=buildCsv(rows);const filename=`nutrition-${iso(start)}-${iso(end)}.csv`;void shareFileNative(filename,'text/csv;charset=utf-8',csv).then(handled=>{if(handled)return;const url=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download=filename;a.click();URL.revokeObjectURL(url)}).catch(()=>setNotice(t('Не удалось экспортировать CSV')))}
  const macroPercentError=validateMacroPercentages(macroPercents);
  const targetError=validateNutritionTargets({calories:target,protein:proteinTarget,carbs:carbsTarget,fat:fatTarget});
  const validationIssue=targetError||macroPercentError;
@@ -324,6 +327,58 @@ export default function Nutrition({request,initData,setNotice,widgetLink,openGoa
    });
    if(signal.aborted)return;
    setVoiceProvider(data.provider==='gemini'?'gemini':sendCloud?'fallback':'local');
+   applyParsedPayload(data);
+  }catch(e:any){
+   if(!signal.aborted)setVoiceError(friendlyError(e,t)||t('Не удалось разобрать фразу. Попробуйте ещё раз.'));
+  }finally{if(!signal.aborted)setVoiceBusy(false)}
+ }
+ async function compressMealPhoto(file:File):Promise<{blob:Blob;contentType:string}>{
+  if(typeof Image==='undefined'||typeof document==='undefined'||typeof URL.createObjectURL!=='function'){
+   return {blob:file,contentType:file.type||'image/jpeg'};
+  }
+  const objectUrl=URL.createObjectURL(file);
+  try{
+   const img=await new Promise<HTMLImageElement>((resolve,reject)=>{
+    const el=new Image();
+    el.onload=()=>resolve(el);
+    el.onerror=()=>reject(new Error('image_load_failed'));
+    el.src=objectUrl;
+   });
+   const maxSide=1024;
+   const scale=Math.min(1,maxSide/Math.max(img.width,img.height,1));
+   const canvas=document.createElement('canvas');
+   canvas.width=Math.max(1,Math.round(img.width*scale));
+   canvas.height=Math.max(1,Math.round(img.height*scale));
+   const ctx=canvas.getContext('2d');
+   if(!ctx)return {blob:file,contentType:file.type||'image/jpeg'};
+   ctx.drawImage(img,0,0,canvas.width,canvas.height);
+   const jpeg=await new Promise<Blob|null>(resolve=>canvas.toBlob(resolve,'image/jpeg',0.82));
+   if(jpeg&&jpeg.size>0)return {blob:jpeg,contentType:'image/jpeg'};
+   return {blob:file,contentType:file.type||'image/jpeg'};
+  }catch{
+   return {blob:file,contentType:file.type||'image/jpeg'};
+  }finally{
+   URL.revokeObjectURL(objectUrl);
+  }
+ }
+ async function parseMealPhoto(file:File){
+  if(voiceBusy||voiceRecording)return;
+  voiceRequest.current=new AbortController();
+  const {signal}=voiceRequest.current;
+  setVoiceProvider('gemini');
+  setVoiceBusy(true);setVoiceError('');setParsedResult(null);
+  try{
+   const {blob,contentType}=await compressMealPhoto(file);
+   if(signal.aborted)return;
+   const data=await request(`/nutrition/photo-parse?lang=${encodeURIComponent(uiLanguage)}`,{
+    method:'POST',
+    signal,
+    headers:{'Content-Type':contentType},
+    body:blob,
+    timeoutMs:45_000,
+   });
+   if(signal.aborted)return;
+   setVoiceProvider('gemini');
    applyParsedPayload(data);
   }catch(e:any){
    if(!signal.aborted)setVoiceError(friendlyError(e,t)||t('Не удалось разобрать фразу. Попробуйте ещё раз.'));
@@ -483,6 +538,8 @@ export default function Nutrition({request,initData,setNotice,widgetLink,openGoa
     upsertWaterCache(qc,res);
    }
    await qc.invalidateQueries({queryKey:['nutrition']});
+   void qc.invalidateQueries({queryKey:['progress','nutrition']});
+   void qc.invalidateQueries({queryKey:['progress','streak']});
    const summary=chosen.length&&saveWater
     ?t('В дневник добавлено: {count} · +{ml} мл воды',{count:chosen.length,ml:waterMl})
     :chosen.length
@@ -586,10 +643,11 @@ export default function Nutrition({request,initData,setNotice,widgetLink,openGoa
 
   {savedRecipes.length>0&&<details className="settings-panel saved-recipes"><summary><Bookmark size={16}/>{t('Мои блюда')}<span>{savedRecipes.length}</span></summary><div className="saved-list">{savedRecipes.map(r=>{const base=r.ingredients.reduce((s,i)=>s+i.grams,0),portion=Number(recipePortions[r.id]||base),ratio=portion/Math.max(1,base),kcal=r.ingredients.reduce((s,i)=>s+i.kcal*i.grams/100,0)*ratio;return <article key={r.id}><div><b>{r.name}</b><small>{r.ingredients.map(i=>i.name).join(' · ')}</small></div><label><input type="number" min="1" value={portion} onChange={e=>setRecipePortions(v=>({...v,[r.id]:e.target.value}))}/> {t('г')}</label><strong>{Math.round(kcal)} {t('ккал')}</strong><button onClick={()=>addSaved(r)} aria-label={t('Добавить блюдо')}><Plus size={16}/></button><button className="saved-delete" onClick={()=>deleteSavedRecipe.mutate(r.id)} aria-label={t('Удалить рецепт')}><Trash2 size={14}/></button></article>})}</div></details>}
 
-  <div className="log-head"><div><h2>{t('Рацион')}</h2><small>{dayMeals.length?t('Блюд за день: {count} · {kcal} ккал',{count:dayMeals.length,kcal:totals.calories}):t('Пока пусто')}</small></div><div className="log-actions"><button onClick={exportCsv} disabled={!data.data?.length} aria-label={t('Экспорт CSV')} title={t('Экспорт CSV')}><Download size={16}/></button><button onClick={()=>{setCopyDayError('');setCopyDayOpen(true)}} disabled={!dayMeals.length||copyDay.isPending} aria-label={t('Копировать день')} title={t('Копировать день')}><Copy size={16}/></button></div></div>
+  <div className="log-head"><div><h2>{t('Рацион')}</h2><small>{dayMeals.length?t('Блюд за день: {count} · {kcal} ккал',{count:dayMeals.length,kcal:totals.calories}):t('Пока пусто')}</small></div><div className="log-actions"><button onClick={exportCsv} disabled={!(data.data||[]).some(m=>m.day>=iso(start)&&m.day<=iso(end))} aria-label={t('Экспорт CSV')} title={t('Экспорт CSV')}><Download size={16}/></button><button onClick={()=>{setCopyDayError('');setCopyMealType(null);setCopyDayOpen(true)}} disabled={!dayMeals.length||copyDay.isPending} aria-label={t('Копировать день')} title={t('Копировать день')}><Copy size={16}/></button></div></div>
+  {yesterdayRepeatable.length>0&&<div className="repeat-meal-row" role="group" aria-label={t('Повторить со вчера')}>{yesterdayRepeatable.map(([type,label])=><button key={type} type="button" className="secondary-button compact repeat-meal-btn" disabled={copyDay.isPending} onClick={()=>copyDay.mutate({source_day:prevDay,target_day:selected,meal_type:type})}><Copy size={13}/><span>{t('Повторить вчерашний: {meal}',{meal:t(label)})}</span></button>)}</div>}
 
   {data.isLoading&&<p className="nutrition-empty">{t('Загружаем дневник…')}</p>}{data.isError&&<p className="error">{t('Не удалось загрузить питание: {error}',{error:friendlyError(data.error,t)})}</p>}
-  {dayMeals.length>0?<div className="meal-groups">{mealTypes.map(([type,label])=>{const meals=dayMeals.filter(m=>m.meal_type===type);if(!meals.length)return null;return <div className="meal-group" key={type}><h3>{t(label)}<span>{meals.reduce((s,m)=>s+m.calories,0)} {t('ккал')}</span><button className="icon" onClick={()=>{setMealType(type);setQuickFood(null);setAddOpen(true)}} aria-label={t('Добавить в {meal}',{meal:t(label)})}><Plus size={15}/></button></h3>{meals.map(m=><article className="meal-entry" key={m.id}><div><div className="meal-heading"><b>{m.name}</b>{favorites.star(mealFood(m),m.serving_grams)}</div><small className="meal-macros">{t('Б')} {m.protein==null?t('н/д'):Math.round(m.protein)} · {t('У')} {m.carbs==null?t('н/д'):Math.round(m.carbs)} · {t('Ж')} {m.fat==null?t('н/д'):Math.round(m.fat)} {t('г')}</small>{m.ingredients&&<small className="meal-ingredients">{localizeIngredientUnits(m.ingredients,uiLanguage)}</small>}</div><span className="meal-kcal">{m.calories} {t('ккал')}</span><label className="meal-portion"><input type="number" aria-label={t('Вес порции')+' · '+m.name} min="1" max="10000" value={portionDraft[m.id]??m.serving_grams} onChange={e=>setPortionDraft(v=>({...v,[m.id]:e.target.value}))} onBlur={e=>{const n=Number(e.target.value);if(Number.isInteger(n)&&n>0&&n<=10000&&n!==m.serving_grams)updatePortion.mutate({id:m.id,serving_grams:n});else setPortionDraft(v=>{const next={...v};delete next[m.id];return next})}}/><small>{t('г')}</small></label><button className="icon" onClick={()=>remove.mutate(m.id)} aria-label={t('Удалить')}><Trash2 size={14}/></button></article>)}</div>})}</div>:!data.isLoading&&<div className="nutrition-empty"><Utensils size={22}/><b>{t('День пока пустой')}</b><span>{t('Добавьте готовое блюдо или продукт.')}</span></div>}
+  {dayMeals.length>0?<div className="meal-groups">{mealTypes.map(([type,label])=>{const meals=dayMeals.filter(m=>m.meal_type===type);if(!meals.length)return null;return <div className="meal-group" key={type}><h3>{t(label)}<span>{meals.reduce((s,m)=>s+m.calories,0)} {t('ккал')}</span><button className="icon" onClick={()=>{setCopyDayError('');setCopyMealType(type);setCopyDayOpen(true)}} disabled={copyDay.isPending} aria-label={t('Копировать {meal}',{meal:t(label)})} title={t('Копировать {meal}',{meal:t(label)})}><Copy size={14}/></button><button className="icon" onClick={()=>{setMealType(type);setQuickFood(null);setAddOpen(true)}} aria-label={t('Добавить в {meal}',{meal:t(label)})}><Plus size={15}/></button></h3>{meals.map(m=><article className="meal-entry" key={m.id}><div><div className="meal-heading"><b>{m.name}</b>{favorites.star(mealFood(m),m.serving_grams)}</div><small className="meal-macros">{t('Б')} {m.protein==null?t('н/д'):Math.round(m.protein)} · {t('У')} {m.carbs==null?t('н/д'):Math.round(m.carbs)} · {t('Ж')} {m.fat==null?t('н/д'):Math.round(m.fat)} {t('г')}</small>{m.ingredients&&<small className="meal-ingredients">{localizeIngredientUnits(m.ingredients,uiLanguage)}</small>}</div><span className="meal-kcal">{m.calories} {t('ккал')}</span><label className="meal-portion"><input type="number" aria-label={t('Вес порции')+' · '+m.name} min="1" max="10000" value={portionDraft[m.id]??m.serving_grams} onChange={e=>setPortionDraft(v=>({...v,[m.id]:e.target.value}))} onBlur={e=>{const n=Number(e.target.value);if(Number.isInteger(n)&&n>0&&n<=10000&&n!==m.serving_grams)updatePortion.mutate({id:m.id,serving_grams:n});else setPortionDraft(v=>{const next={...v};delete next[m.id];return next})}}/><small>{t('г')}</small></label><button className="icon" onClick={()=>remove.mutate(m.id)} aria-label={t('Удалить')}><Trash2 size={14}/></button></article>)}</div>})}</div>:!data.isLoading&&<div className="nutrition-empty"><Utensils size={22}/><b>{t('День пока пустой')}</b><span>{t('Добавьте готовое блюдо или продукт.')}</span></div>}
 
   {addOpen&&createPortal(<div className="sheet-backdrop" onClick={()=>{setAddOpen(false);setQuickFood(null)}}><section className="sheet food-sheet" role="dialog" aria-modal="true" aria-label={t('Добавить еду')} onClick={e=>e.stopPropagation()}><div className="sheet-head"><div><b>{t('Добавить еду')}</b><small>{t(mealTypes.find(([v])=>v===mealType)?.[1]||'Перекус')}</small></div><button className="icon" onClick={()=>{setAddOpen(false);setQuickFood(null)}} aria-label={t('Закрыть')}><X size={19}/></button></div><div className="sheet-body"><label className="nutrition-search"><Search size={17}/><input value={search} onChange={e=>setSearch(e.target.value)} placeholder={t('Найти блюдо или продукт')} autoFocus={foodSource==='catalog'}/>{search&&<button type="button" onClick={()=>setSearch('')} aria-label={t('Очистить поиск')}><X size={15}/></button>}</label><div className="food-source-tabs" role="group" aria-label={t('Источник еды')}><button type="button" className={foodSource==='catalog'?'active':''} aria-pressed={foodSource==='catalog'} onClick={()=>{setQuickFood(null);setFoodSource('catalog');setFoodCategory('Все')}}>{t('Каталог')}</button><button type="button" className={foodSource==='recent'?'active':''} aria-pressed={foodSource==='recent'} disabled={!recentFoods.length} onClick={()=>{setQuickFood(null);setFoodSource('recent');setFoodCategory('Все')}}>{t('Недавние')} {recentFoods.length>0&&<small>{recentFoods.length}</small>}</button><button type="button" className={foodSource==='favorites'?'active':''} aria-pressed={foodSource==='favorites'} onClick={()=>{setQuickFood(null);setFoodSource('favorites');setFoodTypeFilter('all');setSearch('')}}>{t('Избранное')}</button></div>{favorites.error}<div className="segmented food-type-filter">{[['all','Все'],['prepared_meal','Блюда'],['ingredient','Продукты']].map(([value,label])=><button key={value} className={foodTypeFilter===value?'active':''} onClick={()=>{setFoodTypeFilter(value as typeof foodTypeFilter);setFoodCategory('Все')}}>{t(label)}</button>)}</div>{foodSource==='recent'?<div className="meal-type-chips">{([['frequent','Часто'],['favorites','Избранное'],['recent','Недавние'],['breakfast','Завтрак'],['lunch','Обед'],['dinner','Ужин'],['snack','Перекус']] as const).map(([value,label])=><button key={value} type="button" className={recentFilter===value?'active':''} onClick={()=>setRecentFilter(value)}>{t(label)}</button>)}</div>:<div className="meal-type-chips">{mealTypes.map(([value,label])=><button key={value} className={mealType===value?'active':''} onClick={()=>setMealType(value)}>{t(label)}</button>)}</div>}{foodSource==='catalog'&&<div className="food-categories">{foodCategories.map(category=><button key={category} className={foodCategory===category?'active':''} onClick={()=>setFoodCategory(category)}>{localizeCategory(category,uiLanguage)}</button>)}</div>}<div className="food-results">{filtered.slice(0,foodSource==='favorites'?filtered.length:40).map(f=><button key={f.id} className={quickFood?.id===f.id?'selected':''} onClick={()=>{setQuickFood(f);setQuickGrams(f.source==='favorite'?f.servingSize:100)}}><span><b>{f.name}{f.translationStatus==='machine'&&<em className="machine-translation-badge">{machineTranslationLabel}</em>}</b><small><em>{t(f.type==='prepared_meal'?'Блюдо':'Продукт')}</em> · {f.kcal} {t('ккал')} · {t('Б')} {macroLabel(f.p)} · {t('У')} {macroLabel(f.c)} · {t('Ж')} {macroLabel(f.f)} {t('г')} / 100 {t('г')}</small></span><Plus size={16}/></button>)}{!filtered.length&&<p>{foodSource==='favorites'&&!favorites.items.length?(favorites.loading?t('Загрузка…'):t('Нажмите на звезду в дневнике или при выборе продукта')):t('Ничего не найдено. Попробуйте другое название.')}</p>}</div></div>{quickFood&&<div className="food-preview"><div><div className="meal-heading">{favorites.star(quickFood,quickGrams)}<b>{quickFood.name}{quickFood.translationStatus==='machine'&&<em className="machine-translation-badge">{machineTranslationLabel}</em>}</b></div><small>{t(quickFood.type==='prepared_meal'?'Готовое блюдо':'Продукт')} · {quickFood.kcal} {t('ккал')} / 100 {t('г')}</small></div><label><input type="number" min="1" value={quickGrams} onChange={e=>setQuickGrams(Number(e.target.value))} aria-label={t('Вес порции')}/> {t('г')}</label>{quickFood.servings&&quickFood.servings.length>0&&<div className="serving-chips">{quickFood.servings.slice(0,4).map((s:any)=><button type="button" key={`${s.unit}-${s.grams}`} className={Math.round(Number(s.grams)||100)===Math.round(quickGrams)?'active':''} onClick={()=>setQuickGrams(Math.max(1,Math.round(Number(s.grams)||100)))}>{s.description||`${s.amount} ${s.unit}`}</button>)}</div>}<div className="preview-macros"><span>{scaleFoodNutrition(quickFood,quickGrams).calories} {t('ккал')}</span><span>{t('Б')} {macroLabel(scaleFoodNutrition(quickFood,quickGrams).protein)}</span><span>{t('У')} {macroLabel(scaleFoodNutrition(quickFood,quickGrams).carbs)}</span><span>{t('Ж')} {macroLabel(scaleFoodNutrition(quickFood,quickGrams).fat)}</span></div><button className="primary-button" onClick={()=>confirmQuickFood(quickFood,quickGrams)} disabled={add.isPending||!Number.isInteger(quickGrams)||quickGrams<1||quickGrams>10000}>{add.isPending?t('Добавляем…'):t('Добавить')}</button></div>}{!quickFood&&<div className="sheet-actions"><button className="secondary-button" onClick={()=>{setAddOpen(false);setComposer(true)}}><ChefHat size={16}/>{t('Собрать блюдо')}</button><button className="secondary-button" onClick={()=>{setAddOpen(false);showBarcodeOnOpen.current=true;setBarcodeMessage('');setComposer(true)}}><Barcode size={16}/>{t('По штрихкоду')}</button><button className="secondary-button" onClick={()=>{setAddOpen(false);setProductName('');setProductBrand('');setProductMacros({kcal:'',protein:'',carbs:'',fat:''});setBarcode('');setBarcodeMessage('');setPfError('');setPersonalFormOpen(true)}}><Plus size={16}/>{t('Свой продукт')}</button></div>}</section></div>,document.body)}
 
@@ -602,6 +660,11 @@ export default function Nutrition({request,initData,setNotice,widgetLink,openGoa
        {voiceBusy?<LoaderCircle className="spin" size={18}/>:voiceRecording?<Square size={16}/>:<Mic size={18}/>}
        <span>{voiceBusy?t('Распознаём речь…'):voiceRecording?`${t('Остановить')} · ${t('Идёт запись… {sec} с',{sec:voiceSeconds})}`:t('Начать запись')}</span>
       </button>
+      {voiceOptions.data?.gemini&&<label className="secondary-button voice-photo-btn">
+       {voiceBusy?<LoaderCircle className="spin" size={17}/>:<Camera size={17}/>}
+       <span>{voiceBusy?t('Анализируем фото…'):t('Сфотографировать еду')}</span>
+       <input type="file" accept="image/*" capture="environment" disabled={voiceRecording||voiceBusy} onChange={e=>{const file=e.target.files?.[0];e.target.value='';if(file)void parseMealPhoto(file)}}/>
+      </label>}
       <div className="scanner-manual">
        <label className="field">{t('Или напишите, что съели')}<div className="scanner-input-row"><input maxLength={500} disabled={voiceRecording||voiceBusy} value={voiceTextInput} onChange={e=>setVoiceTextInput(e.target.value)} placeholder={t('Например, 200 г творога и банан')} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();void parseTypedVoiceText()}}}/><button type="button" className="secondary-button compact" disabled={voiceRecording||voiceBusy||!voiceTextInput.trim()} onClick={()=>void parseTypedVoiceText()}>{t('Разобрать')}</button></div></label>
       </div>
@@ -699,7 +762,7 @@ export default function Nutrition({request,initData,setNotice,widgetLink,openGoa
   </div>,document.body)}
   <PromptDialog
     open={copyDayOpen}
-    title={t('Копировать день')}
+    title={copyMealType?t('Копировать приём пищи'):t('Копировать день')}
     label={t('Дата назначения')}
     inputType="date"
     initialValue={selected===iso(today)?iso(new Date(new Date(`${selected}T12:00:00`).getTime()+86400000)):iso(today)}
@@ -712,8 +775,8 @@ export default function Nutrition({request,initData,setNotice,widgetLink,openGoa
       if(value===selected)return t('Выберите другой день');
       return null;
     }}
-    onSubmit={(value)=>copyDay.mutate(value)}
-    onCancel={()=>setCopyDayOpen(false)}
+    onSubmit={(value)=>copyDay.mutate({target_day:value,meal_type:copyMealType})}
+    onCancel={()=>{setCopyDayOpen(false);setCopyMealType(null)}}
   />
  </section>;
 }

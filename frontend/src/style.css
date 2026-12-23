@@ -810,3 +810,38 @@ body:has(.delete-note[open]) { overflow:hidden }
 .onboarding-sheet-actions .primary-button {
   width: 100%;
 }
+.plan-card {
+  display: grid;
+  gap: 4px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+.plan-card.is-pro {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+}
+.plan-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.plan-card-head b { font-size: 14px; }
+.plan-badge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--border);
+  color: var(--text);
+}
+.plan-badge.is-pro {
+  background: var(--accent);
+  color: #fff;
+}
+.plan-card small {
+  color: var(--muted);
+  font-size: 12px;
+}

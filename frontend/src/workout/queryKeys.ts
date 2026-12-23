@@ -48,6 +48,7 @@ export const workoutKeys = {
       ['workouts', 'exercises', 'list', normalized(filters)] as const,
     detail: (exerciseId: number) => ['workouts', 'exercises', 'detail', exerciseId] as const,
     previous: (exerciseId: number) => ['workouts', 'exercises', 'previous', exerciseId] as const,
+    history: (exerciseId: number) => ['workouts', 'exercises', 'history', exerciseId] as const,
   },
   muscleGroups: () => ['workouts', 'muscleGroups'] as const,
 } as const;
@@ -75,6 +76,7 @@ export async function invalidateWorkoutSessionClosed(
     queryClient.invalidateQueries({ queryKey: workoutKeys.sessions.active() }),
     queryClient.invalidateQueries({ queryKey: workoutKeys.sessions.summary() }),
     queryClient.invalidateQueries({ queryKey: ['workouts', 'sessions', 'history'] }),
+    queryClient.invalidateQueries({ queryKey: ['workouts', 'exercises', 'history'] }),
     queryClient.invalidateQueries({ queryKey: workoutKeys.programs.all() }),
     ...(sessionId !== undefined
       ? [queryClient.invalidateQueries({ queryKey: workoutKeys.sessions.detail(sessionId) })]

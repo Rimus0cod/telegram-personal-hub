@@ -47,7 +47,7 @@ FROZEN_REVISIONS = {
     "0021_food_favorites.py": "2eaf59f56db6b0334a9f7191faa0ac8b933684d9aeb26b0b874a5b06d21daf68",
 }
 
-LATEST_REVISION = "0022_water_logs"
+LATEST_REVISION = "0024_pro_and_ai_usage"
 
 EXPECTED_CHAIN = {
     "0001_initial": None,
@@ -72,6 +72,8 @@ EXPECTED_CHAIN = {
     "0020_body_weights": "0019_mobile_auth_sessions",
     "0021_food_favorites": "0020_body_weights",
     "0022_water_logs": "0021_food_favorites",
+    "0023_evening_reminders": "0022_water_logs",
+    "0024_pro_and_ai_usage": "0023_evening_reminders",
 }
 
 

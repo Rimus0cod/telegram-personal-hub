@@ -42,3 +42,13 @@ def test_get_msg_returns_expected_language():
     assert "Personal Hub" in get_msg("ru", "open_app_btn")
     assert "Відкрити" in get_msg("uk", "open_app_btn")
     assert "Open Personal Hub" in get_msg("en", "open_app_btn")
+
+
+def test_meal_item_and_water_saved_messages_localized():
+    en_line = get_msg("en", "meal_item_line").format(name="Apple", grams=150, kcal=78, meal="Snack")
+    assert "150 g" in en_line and "78 kcal" in en_line
+    assert " г " not in en_line and "ккал" not in en_line
+
+    for lang in ("ru", "uk", "en"):
+        water_msg = get_msg(lang, "meal_saved_water").format(ml=250)
+        assert "250" in water_msg

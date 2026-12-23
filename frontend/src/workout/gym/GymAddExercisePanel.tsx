@@ -1,9 +1,14 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Plus, RefreshCw, Search, X } from 'lucide-react';
+import { ArrowLeftRight, Plus, RefreshCw, Search, X } from 'lucide-react';
 import { friendlyError } from '../../i18n';
 import { useI18n } from '../../i18n-provider';
-import { addSessionExercise, createOperationKey, listExercises } from '../api';
+import {
+  addSessionExercise,
+  createOperationKey,
+  listExercises,
+  updateSessionExercise,
+} from '../api';
 import { localizeExerciseName } from '../exerciseI18n';
 import { EQUIPMENT_LABELS, MUSCLE_GROUP_LABELS, labelFor } from '../labels';
 import { workoutKeys } from '../queryKeys';
@@ -12,16 +17,21 @@ import type { Exercise, SessionExercise } from '../types';
 export interface GymAddExercisePanelProps {
   sessionId: number;
   disabled?: boolean;
+  replaceExercise?: SessionExercise | null;
   onAdded: (exercise: SessionExercise) => void;
+  onReplaced?: (exercise: SessionExercise) => void;
   onClose: () => void;
 }
 
 export default function GymAddExercisePanel({
   sessionId,
   disabled = false,
+  replaceExercise = null,
   onAdded,
+  onReplaced,
   onClose,
 }: GymAddExercisePanelProps) {
+  const isReplaceMode = replaceExercise !== null;
   const { t, language } = useI18n();
   const [searchText, setSearchText] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
@@ -69,13 +79,25 @@ export default function GymAddExercisePanel({
     setSubmitting(true);
     setError(null);
     try {
-      const created = await addSessionExercise(sessionId, {
-        operation_key: operationKey,
-        exercise_id: input.exerciseId,
-        name: input.name,
-      });
-      setPendingOp(null);
-      onAdded(created);
+      if (replaceExercise) {
+        const updated = await updateSessionExercise(
+          sessionId,
+          replaceExercise.id,
+          input.exerciseId !== undefined
+            ? { exercise_id: input.exerciseId }
+            : { exercise_id: null, name: input.name },
+        );
+        setPendingOp(null);
+        onReplaced?.(updated);
+      } else {
+        const created = await addSessionExercise(sessionId, {
+          operation_key: operationKey,
+          exercise_id: input.exerciseId,
+          name: input.name,
+        });
+        setPendingOp(null);
+        onAdded(created);
+      }
     } catch (err) {
       setError(friendlyError(err, t));
     } finally {
@@ -95,10 +117,16 @@ export default function GymAddExercisePanel({
   return (
     <section
       className="workout-card gym-add-exercise-panel"
-      aria-label={t('Добавить упражнение в тренировку')}
+      aria-label={
+        isReplaceMode
+          ? t('Заменить упражнение')
+          : t('Добавить упражнение в тренировку')
+      }
     >
       <div className="workout-card-head">
-        <strong>{t('Добавить упражнение')}</strong>
+        <strong>
+          {isReplaceMode ? t('Заменить упражнение') : t('Добавить упражнение')}
+        </strong>
         <button
           type="button"
           className="icon"
@@ -126,10 +154,12 @@ export default function GymAddExercisePanel({
         >
           {submitting && !pendingOp?.exerciseId ? (
             <RefreshCw size={14} className="spin" />
+          ) : isReplaceMode ? (
+            <ArrowLeftRight size={14} />
           ) : (
             <Plus size={14} />
           )}
-          <span>{t('Добавить')}</span>
+          <span>{isReplaceMode ? t('Заменить') : t('Добавить')}</span>
         </button>
       </form>
 
@@ -207,7 +237,7 @@ export default function GymAddExercisePanel({
                     {[muscles, equip].filter(Boolean).join(' · ') || t('Упражнение')}
                   </small>
                 </span>
-                <Plus size={16} />
+                {isReplaceMode ? <ArrowLeftRight size={16} /> : <Plus size={16} />}
               </button>
             );
           })}

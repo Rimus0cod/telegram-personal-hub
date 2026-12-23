@@ -73,6 +73,10 @@ services:
       REDIS_TIMEOUT_SECONDS: ${REDIS_TIMEOUT_SECONDS:-0.25}
       STT_URL: ${STT_URL:-http://stt:8001}
       STT_TIMEOUT_SECONDS: ${STT_TIMEOUT_SECONDS:-30}
+      ADMIN_TELEGRAM_IDS: ${ADMIN_TELEGRAM_IDS:-}
+      PRO_ENFORCEMENT_ENABLED: ${PRO_ENFORCEMENT_ENABLED:-0}
+      FREE_AI_DAILY_LIMIT: ${FREE_AI_DAILY_LIMIT:-3}
+      PRO_STARS_PRICE: ${PRO_STARS_PRICE:-0}
     depends_on:
       db: {condition: service_healthy}
       redis: {condition: service_healthy}
@@ -97,6 +101,8 @@ services:
       WEBAPP_URL: ${WEBAPP_URL:?WEBAPP_URL must be set}
       BACKEND_INTERNAL_URL: http://backend:8000
       ANDROID_APK_URL: ${ANDROID_APK_URL:-}
+      ADMIN_TELEGRAM_IDS: ${ADMIN_TELEGRAM_IDS:-}
+      PRO_STARS_PRICE: ${PRO_STARS_PRICE:-0}
     depends_on:
       backend: {condition: service_healthy}
   frontend:

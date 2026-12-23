@@ -18,6 +18,10 @@ class User(Base):
     carbs_target: Mapped[int] = mapped_column(Integer, default=250, server_default=text("250"))
     fat_target: Mapped[int] = mapped_column(Integer, default=70, server_default=text("70"))
     water_target_ml: Mapped[int] = mapped_column(Integer, default=2200, server_default=text("2200"))
+    evening_reminder_hour: Mapped[int | None] = mapped_column(Integer)
+    reminder_tz_offset_min: Mapped[int] = mapped_column(Integer, default=120, server_default=text("120"))
+    last_reminder_day: Mapped[str | None] = mapped_column(String(10))
+    pro_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     notes: Mapped[list["Note"]] = relationship(cascade="all, delete-orphan")
     tasks: Mapped[list["Task"]] = relationship(cascade="all, delete-orphan")
@@ -72,6 +76,18 @@ class WaterLog(Base):
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
     day: Mapped[str] = mapped_column(String(10))
     ml: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+
+
+class AiUsageEvent(Base):
+    __tablename__ = "ai_usage_events"
+    __table_args__ = (
+        Index("ix_ai_usage_events_user_created", "user_id", "created_at"),
+        Index("ix_ai_usage_events_created", "created_at"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    kind: Mapped[str] = mapped_column(String(24))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
 class DailyJournal(Base):

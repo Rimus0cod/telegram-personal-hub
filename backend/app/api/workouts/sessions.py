@@ -357,6 +357,7 @@ class SessionExerciseInput(StrictModel):
 
 
 class SessionExercisePatch(StrictModel):
+    exercise_id: int | None = Field(default=None, ge=1)
     name: str | None = Field(default=None, min_length=1, max_length=120)
     sort_order: int | None = Field(default=None, ge=0, le=100000)
     notes: str | None = Field(default=None, max_length=4000)
@@ -365,6 +366,10 @@ class SessionExercisePatch(StrictModel):
     @classmethod
     def strip_name(cls, value: str | None) -> str | None:
         return clean_name(value) if value is not None else None
+
+
+class SessionExerciseReorder(StrictModel):
+    exercise_ids: list[int] = Field(min_length=1, max_length=100)
 
 
 class SessionSetInput(StrictModel):
@@ -1291,6 +1296,33 @@ def add_session_exercise(
     return session_exercise_out(row)
 
 
+@router.post(
+    "/sessions/{session_id}/exercises/reorder",
+    response_model=SessionOut,
+)
+def reorder_session_exercises(
+    session_id: int,
+    body: SessionExerciseReorder,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+):
+    with lock_session_for_update(db, user, session_id):
+        session = get_session(db, user, session_id, detail=True)
+        _assert_in_progress(session)
+        existing_by_id = {ex.id: ex for ex in session.exercises}
+        if (
+            len(body.exercise_ids) != len(set(body.exercise_ids))
+            or set(body.exercise_ids) != set(existing_by_id.keys())
+        ):
+            raise HTTPException(
+                422, "exercise_ids must match all exercises in the session"
+            )
+        for idx, exercise_id in enumerate(body.exercise_ids):
+            existing_by_id[exercise_id].sort_order = idx
+        commit_or_conflict(db, "Could not reorder exercises")
+    return _reload_session(db, user, session_id)
+
+
 @router.patch(
     "/sessions/{session_id}/exercises/{exercise_id}",
     response_model=SessionExerciseOut,
@@ -1311,6 +1343,19 @@ def update_session_exercise(
             raise HTTPException(422, "name cannot be null")
         if "sort_order" in updates and updates["sort_order"] is None:
             raise HTTPException(422, "sort_order cannot be null")
+        if "exercise_id" in updates:
+            new_exercise_id = updates.pop("exercise_id")
+            if new_exercise_id is not None:
+                catalog_exercise = get_exercise(db, user, new_exercise_id)
+                row.source_exercise_id = catalog_exercise.id
+                if "name" not in updates:
+                    row.exercise_name_snapshot = catalog_exercise.name
+            else:
+                if "name" not in updates:
+                    raise HTTPException(
+                        422, "name is required when clearing exercise_id"
+                    )
+                row.source_exercise_id = None
         if "name" in updates:
             updates["exercise_name_snapshot"] = updates.pop("name")
         if "notes" in updates:

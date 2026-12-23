@@ -279,7 +279,31 @@ export interface UpdateSessionInput {
   notes?: string | null;
 }
 
+export interface ExerciseHistorySet {
+  weight: number | null;
+  reps: number | null;
+}
+
+export interface ExerciseHistoryPoint {
+  session_id: number;
+  date: string;
+  session_name: string;
+  max_weight: number | null;
+  best_reps: number | null;
+  estimated_1rm: number | null;
+  total_volume: number | null;
+  working_sets: number;
+  sets: ExerciseHistorySet[];
+}
+
+export interface ExerciseHistory {
+  exercise_id: number;
+  exercise_name: string;
+  points: ExerciseHistoryPoint[];
+}
+
 export interface UpdateSessionExerciseInput {
+  exercise_id?: number | null;
   name?: string;
   sort_order?: number;
   notes?: string | null;

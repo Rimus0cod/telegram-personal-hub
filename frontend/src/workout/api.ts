@@ -16,6 +16,7 @@ import type {
   CreateTemplateInput,
   CreateWeekInput,
   Exercise,
+  ExerciseHistory,
   ExerciseList,
   ExerciseListFilters,
   MuscleGroup,
@@ -220,10 +221,20 @@ export function updateSessionExercise(
   exerciseId: number,
   input: UpdateSessionExerciseInput,
 ): Promise<SessionExercise> {
-  const body = pickDefined(input, ['name', 'sort_order', 'notes']);
+  const body = pickDefined(input, ['exercise_id', 'name', 'sort_order', 'notes']);
   return request<SessionExercise>(`/workouts/sessions/${sessionId}/exercises/${exerciseId}`, {
     method: 'PATCH',
     body: JSON.stringify(body),
+  });
+}
+
+export function reorderSessionExercises(
+  sessionId: number,
+  exerciseIds: number[],
+): Promise<SessionDetail> {
+  return request<SessionDetail>(`/workouts/sessions/${sessionId}/exercises/reorder`, {
+    method: 'POST',
+    body: JSON.stringify({ exercise_ids: exerciseIds }),
   });
 }
 
@@ -414,6 +425,15 @@ export function getExercisePreviousResults(
   signal?: AbortSignal,
 ): Promise<PreviousExerciseResult> {
   return request<PreviousExerciseResult>(`/workouts/exercises/${exerciseId}/previous`, {
+    signal,
+  });
+}
+
+export function getExerciseHistory(
+  exerciseId: number,
+  signal?: AbortSignal,
+): Promise<ExerciseHistory> {
+  return request<ExerciseHistory>(`/workouts/exercises/${exerciseId}/history`, {
     signal,
   });
 }

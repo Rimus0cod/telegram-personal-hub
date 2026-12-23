@@ -25,8 +25,8 @@ import {
   loadActiveWorkoutSnapshot,
   saveActiveWorkoutSnapshot,
 } from './workout/gym/offlineWorkoutSnapshot';
-import { Plus, Search, Trash2, RefreshCw, Pencil, X, Check, Copy, BookOpen, ArrowLeft, CalendarDays, UserRound, Home, Utensils, Dumbbell, Play, Download, LogOut, ChartNoAxesCombined, ChevronRight, Target, ListTodo, Sparkles } from 'lucide-react';
-import { TodayFood, Body, Progress, useLocalDay } from './Fitness';
+import { Plus, Search, Trash2, RefreshCw, Pencil, X, Check, Copy, BookOpen, ArrowLeft, CalendarDays, UserRound, Home, Utensils, Dumbbell, Play, Download, LogOut, ChartNoAxesCombined, ChevronRight, Target, ListTodo, Sparkles, Bell } from 'lucide-react';
+import { TodayFood, TodayStreak, Body, Progress, useLocalDay } from './Fitness';
 import { localDay } from './native/homeWidgets';
 import {
   getMobileAuthSnapshot,
@@ -251,6 +251,8 @@ export default function App(){
    return request('/planner/days/'+day,{method:'PUT',body:JSON.stringify({content})});
  }
  const addNote=useMutation({mutationFn:()=>request('/notes',{method:'POST',body:JSON.stringify({title:draft,content:noteContent})}),onSuccess:()=>{setDraft('');setNoteContent('');setEditingNote(null);setNoteComposerOpen(false);setNotice(t('Заметка сохранена'));qc.invalidateQueries({queryKey:['notes']})},onError:(e:any)=>setNotice(friendlyError(e,t))});
+ const toggleReminder=useMutation({mutationFn:(enabled:boolean)=>request('/auth/reminder',{method:'PATCH',body:JSON.stringify({enabled,hour:20,tz_offset_min:-new Date().getTimezoneOffset()})}),onSuccess:()=>void qc.invalidateQueries({queryKey:['me']}),onError:(e:any)=>setNotice(friendlyError(e,t))});
+ const reminderEnabled=Boolean(me.data?.evening_reminder_enabled);
  const updateNote=useMutation({mutationFn:({n,title,content}:any)=>n.day?saveDay(n.day,content):request(`/notes/${n.id}`,{method:'PATCH',body:JSON.stringify({title,content})}),onSuccess:()=>{setEditingNote(null);setDraft('');setNoteContent('');setNoteComposerOpen(false);setNotice(t('Заметка обновлена'));refreshEntries()},onError:(e:any)=>setNotice(friendlyError(e,t))});
  const remove=useMutation({mutationFn:(n:Entry)=>n.day?saveDay(n.day,''):request(`/notes/${n.id}`,{method:'DELETE'}),onSuccess:(_data,n)=>{if(editingNote?.id===n.id){setEditingNote(null);setDraft('');setNoteContent('');setNoteComposerOpen(false)}if(viewingNote?.id===n.id)setViewingNote(null);setNotice(t('Заметка удалена'));refreshEntries()},onError:(e:any)=>setNotice(t('Не удалось удалить заметку: {error}',{error:friendlyError(e,t)}))});
  useEffect(()=>{const timer=setTimeout(()=>setQuery(searchText.trim()),250);return()=>clearTimeout(timer)},[searchText]);
@@ -342,6 +344,55 @@ export default function App(){
          </span>
        </button>
      )}
+     {me.data && (
+       <div className={`plan-card ${me.data.is_pro ? 'is-pro' : ''}`}>
+         <div className="plan-card-head">
+           <b>{t('Тариф')}</b>
+           <span className={`plan-badge ${me.data.is_pro ? 'is-pro' : ''}`}>
+             {me.data.is_pro ? 'Pro' : 'Free'}
+           </span>
+         </div>
+         <small>
+           {me.data.is_pro
+             ? t('Активен до {date}', {
+                 date: me.data.pro_until
+                   ? formatDate(new Date(me.data.pro_until), { day: 'numeric', month: 'long', year: 'numeric' })
+                   : '—',
+               })
+             : me.data.pro_enforcement_enabled
+               ? t('ИИ-запросов сегодня: {used} из {limit}', {
+                   used: me.data.ai_daily_used ?? 0,
+                   limit: me.data.ai_daily_limit ?? 0,
+                 })
+               : t('Ранний доступ — все функции открыты')}
+         </small>
+       </div>
+     )}
+     {me.data && (
+       <button
+         type="button"
+         role="switch"
+         aria-checked={reminderEnabled}
+         className="setting-toggle"
+         disabled={toggleReminder.isPending}
+         onClick={() => toggleReminder.mutate(!reminderEnabled)}
+       >
+         <span className={`setting-toggle-icon ${reminderEnabled ? 'on' : ''}`} aria-hidden="true">
+           <Bell size={17} />
+         </span>
+         <span className="setting-toggle-copy">
+           <b>{t('Вечернее напоминание')}</b>
+           <small>
+             {reminderEnabled
+               ? t('В 20:00 в Telegram, если за день нет записей')
+               : t('Напоминания отключены')}
+           </small>
+         </span>
+         <span className={`toggle-pill ${reminderEnabled ? 'on' : ''}`} aria-hidden="true">
+           <span className="toggle-thumb" />
+         </span>
+       </button>
+     )}
      {import.meta.env.MODE === 'android' && isNativeAndroid() && (
        <button
          type="button"
@@ -362,6 +413,7 @@ export default function App(){
  </>}
  {tab==='progress'&&authToken&&<Progress day={day}/>}
  {tab==='home'&&<>
+ {authToken&&<TodayStreak day={day}/>}
  {authToken&&me.data&&!resolvedActiveWorkout&&<OnboardingCard key={me.data.id} profile={me.data} day={day} onSaved={msg=>setNotice(msg)}/>}
  {authToken&&<TodayFood day={day} profile={me.data} profileError={me.isError} onOpen={()=>go('nutrition')}/>}
  {finishedToday&&!resolvedActiveWorkout&&<section className="home-workout-card">

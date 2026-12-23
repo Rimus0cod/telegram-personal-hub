@@ -1,6 +1,6 @@
 from datetime import date, datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import func
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.dependencies.auth import current_user
 from app.models.models import (
-    BodyWeight, User, WaterLog, WorkoutSession,
+    BodyWeight, MealEntry, User, WaterLog, WorkoutSession,
     WorkoutSessionExercise as Exercise, WorkoutSessionSet as Set,
 )
 
@@ -108,4 +108,145 @@ def training(db: Session = Depends(get_db), user: User = Depends(current_user)):
             for end, seconds in recent
         ],
         "records": [{"name": name, "kg": kg} for name, kg in records],
+    }
+
+
+@router.get("/nutrition")
+def nutrition_history(db: Session = Depends(get_db), user: User = Depends(current_user)):
+    cutoff = (datetime.now(timezone.utc).date() - timedelta(days=35)).isoformat()
+    rows = (
+        db.query(
+            MealEntry.day,
+            MealEntry.calories,
+            MealEntry.protein,
+            MealEntry.carbs,
+            MealEntry.fat,
+        )
+        .filter(MealEntry.user_id == user.id, MealEntry.day >= cutoff)
+        .all()
+    )
+    by_day: dict[str, dict] = {}
+    for day_str, calories, protein, carbs, fat in rows:
+        bucket = by_day.setdefault(
+            day_str,
+            {
+                "day": day_str,
+                "calories": 0,
+                "protein": 0.0,
+                "carbs": 0.0,
+                "fat": 0.0,
+                "has_p": False,
+                "has_c": False,
+                "has_f": False,
+                "partial_macros": False,
+            },
+        )
+        bucket["calories"] += int(calories or 0)
+        if protein is None:
+            bucket["partial_macros"] = True
+        else:
+            bucket["protein"] += float(protein)
+            bucket["has_p"] = True
+        if carbs is None:
+            bucket["partial_macros"] = True
+        else:
+            bucket["carbs"] += float(carbs)
+            bucket["has_c"] = True
+        if fat is None:
+            bucket["partial_macros"] = True
+        else:
+            bucket["fat"] += float(fat)
+            bucket["has_f"] = True
+
+    return [
+        {
+            "day": b["day"],
+            "calories": b["calories"],
+            "protein": round(b["protein"], 1) if b["has_p"] else None,
+            "carbs": round(b["carbs"], 1) if b["has_c"] else None,
+            "fat": round(b["fat"], 1) if b["has_f"] else None,
+            "partial_macros": b["partial_macros"],
+        }
+        for b in sorted(by_day.values(), key=lambda item: item["day"], reverse=True)
+    ]
+
+
+@router.get("/streak")
+def streak(
+    day: date | None = Query(default=None),
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+):
+    target_day = day if day is not None else datetime.now(timezone.utc).date()
+    _validate_measurement_day(target_day)
+    start_day = target_day - timedelta(days=365)
+    start_str = start_day.isoformat()
+    end_str = target_day.isoformat()
+
+    active_days: set[str] = set()
+    for (d,) in (
+        db.query(MealEntry.day)
+        .filter(MealEntry.user_id == user.id, MealEntry.day >= start_str, MealEntry.day <= end_str)
+        .distinct()
+        .all()
+    ):
+        active_days.add(d)
+    for (d,) in (
+        db.query(WaterLog.day)
+        .filter(
+            WaterLog.user_id == user.id,
+            WaterLog.ml > 0,
+            WaterLog.day >= start_str,
+            WaterLog.day <= end_str,
+        )
+        .distinct()
+        .all()
+    ):
+        active_days.add(d)
+    for (d,) in (
+        db.query(BodyWeight.day)
+        .filter(BodyWeight.user_id == user.id, BodyWeight.day >= start_str, BodyWeight.day <= end_str)
+        .distinct()
+        .all()
+    ):
+        active_days.add(d)
+    for (finished_at,) in (
+        db.query(WorkoutSession.finished_at)
+        .filter(
+            WorkoutSession.user_id == user.id,
+            WorkoutSession.status == "completed",
+            WorkoutSession.finished_at.is_not(None),
+            WorkoutSession.finished_at >= datetime.combine(start_day, datetime.min.time(), tzinfo=timezone.utc),
+        )
+        .all()
+    ):
+        dt = finished_at if finished_at.tzinfo else finished_at.replace(tzinfo=timezone.utc)
+        d = dt.astimezone(timezone.utc).date().isoformat()
+        if start_str <= d <= end_str:
+            active_days.add(d)
+
+    active_today = end_str in active_days
+    current_streak = 0
+    cursor = target_day if active_today else target_day - timedelta(days=1)
+    while cursor.isoformat() in active_days:
+        current_streak += 1
+        cursor -= timedelta(days=1)
+
+    best_streak = 0
+    run = 0
+    prev_date: date | None = None
+    for d_str in sorted(active_days):
+        cur_date = date.fromisoformat(d_str)
+        if prev_date is not None and (cur_date - prev_date).days == 1:
+            run += 1
+        else:
+            run = 1
+        if run > best_streak:
+            best_streak = run
+        prev_date = cur_date
+
+    return {
+        "current_streak": current_streak,
+        "best_streak": best_streak,
+        "active_today": active_today,
     }

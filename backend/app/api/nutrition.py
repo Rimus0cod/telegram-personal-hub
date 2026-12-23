@@ -27,7 +27,7 @@ from app.models.models import (
     SavedRecipe,
     User,
 )
-from app.services import voice_gemini
+from app.services import plans, voice_gemini
 from app.services.food_search import normalize_text, search_catalog as search_foods
 from app.services.off_filter import filter_off_products
 from app.services.voice_nutrition import (
@@ -40,6 +40,39 @@ from app.services.voice_nutrition import (
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/nutrition", tags=["nutrition"])
+
+MAX_PHOTO_BYTES = 5 * 1024 * 1024
+ALLOWED_IMAGE_MIMES = {"image/jpeg", "image/jpg", "image/png", "image/webp"}
+
+
+async def run_gemini_extraction(
+    db: Session,
+    bind,
+    user: User,
+    lang: str,
+    extractor,
+    *extractor_args,
+) -> tuple[dict | None, float, float]:
+    t_gemini = time.perf_counter()
+    extracted, _ = await asyncio.gather(
+        extractor(*extractor_args),
+        run_in_threadpool(warm_catalog_cache_for_bind, bind, lang),
+    )
+    gemini_ms = (time.perf_counter() - t_gemini) * 1000
+    if not extracted:
+        return None, gemini_ms, 0.0
+    t_match = time.perf_counter()
+    result = await run_in_threadpool(
+        match_nutrition_items,
+        db,
+        user,
+        lang,
+        extracted.transcript,
+        extracted.items,
+        extracted.water_ml,
+    )
+    match_ms = (time.perf_counter() - t_match) * 1000
+    return {**result, "provider": "gemini"}, gemini_ms, match_ms
 
 
 class CatalogFoodInput(BaseModel):
@@ -703,15 +736,23 @@ def delete_meal(meal_id: int, db: Session = Depends(get_db), user: User = Depend
 class CopyDayInput(BaseModel):
     source_day: date
     target_day: date
+    meal_type: Literal["breakfast", "lunch", "dinner", "snack"] | None = None
 
 
 @router.post("/copy-day", status_code=201)
 def copy_day(payload: CopyDayInput, db: Session = Depends(get_db), user: User = Depends(current_user)):
     if payload.source_day == payload.target_day:
         raise HTTPException(400, "Choose a different destination day")
-    source = db.query(MealEntry).filter(MealEntry.user_id == user.id, MealEntry.day == payload.source_day.isoformat()).all()
+    query = db.query(MealEntry).filter(
+        MealEntry.user_id == user.id,
+        MealEntry.day == payload.source_day.isoformat(),
+    )
+    if payload.meal_type is not None:
+        query = query.filter(MealEntry.meal_type == payload.meal_type)
+    source = query.all()
     if not source:
-        raise HTTPException(404, "No meals found on the source day")
+        detail = "No meals found for the selected meal" if payload.meal_type else "No meals found on the source day"
+        raise HTTPException(404, detail)
     copied = [MealEntry(user_id=user.id, day=payload.target_day.isoformat(), meal_type=m.meal_type,
                         name=m.name, calories=m.calories, protein=m.protein, carbs=m.carbs,
                         fat=m.fat, ingredients=m.ingredients, serving_grams=m.serving_grams,
@@ -786,31 +827,26 @@ async def voice_parse_meal(
         audio.extend(chunk)
     if not audio:
         raise HTTPException(400, "Empty audio body")
+    allow_gemini = False
+    if cloud and voice_gemini.available():
+        allow_gemini, _ = await run_in_threadpool(plans.check_ai_access, db, user, "voice")
     bind = db.get_bind()
     # Release the auth read transaction during network I/O. SessionLocal is reusable.
     await run_in_threadpool(db.close)
     content_type = request.headers.get("content-type", "audio/webm")
     recording = bytes(audio)
     gemini_ms = 0.0
-    if cloud and voice_gemini.available() and await voice_gemini.within_budget(user.id):
-        t_gemini = time.perf_counter()
-        extracted, _ = await asyncio.gather(
-            voice_gemini.extract(recording, content_type, speech_lang),
-            run_in_threadpool(warm_catalog_cache_for_bind, bind, lang),
+    if allow_gemini and await voice_gemini.within_budget(user.id):
+        parsed, gemini_ms, match_ms = await run_gemini_extraction(
+            db, bind, user, lang, voice_gemini.extract, recording, content_type, speech_lang,
         )
-        gemini_ms = (time.perf_counter() - t_gemini) * 1000
-        if extracted:
-            t_match = time.perf_counter()
-            result = await run_in_threadpool(
-                match_nutrition_items, db, user, lang, extracted.transcript,
-                extracted.items, extracted.water_ml,
-            )
-            match_ms = (time.perf_counter() - t_match) * 1000
+        if parsed:
+            await run_in_threadpool(plans.record_ai_usage, db, user.id, "voice")
             logger.info(
                 "voice_parse provider=gemini audio_bytes=%d gemini_ms=%.0f match_ms=%.0f total_ms=%.0f",
                 len(recording), gemini_ms, match_ms, (time.perf_counter() - t0) * 1000,
             )
-            return {**result, "provider": "gemini"}
+            return parsed
 
     # Older clients supplied a single language for both speech and display.
     if speech_lang is None:
@@ -845,3 +881,50 @@ def delete_recipe(recipe_id: int, db: Session = Depends(get_db), user: User = De
         raise HTTPException(404, "Recipe not found")
     db.delete(row)
     db.commit()
+
+
+@router.post("/photo-parse")
+async def photo_parse_meal(
+    request: Request,
+    lang: str = Query(default="ru", max_length=10),
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+):
+    t0 = time.perf_counter()
+    raw_content_type = request.headers.get("content-type", "")
+    mime = raw_content_type.partition(";")[0].strip().lower()
+    if mime not in ALLOWED_IMAGE_MIMES:
+        raise HTTPException(415, "Unsupported image content type")
+    image = bytearray()
+    async for chunk in request.stream():
+        if len(image) + len(chunk) > MAX_PHOTO_BYTES:
+            raise HTTPException(413, "Image too large")
+        image.extend(chunk)
+    if not image:
+        raise HTTPException(400, "Empty image body")
+    if not voice_gemini.available():
+        raise HTTPException(503, "Photo recognition is unavailable")
+    allowed, _ = await run_in_threadpool(plans.check_ai_access, db, user, "photo")
+    if not allowed:
+        raise HTTPException(402, "Pro subscription required for photo recognition")
+    if not await voice_gemini.within_budget(user.id):
+        raise HTTPException(429, "AI recognition limit reached, try again later")
+
+    bind = db.get_bind()
+    await run_in_threadpool(db.close)
+    photo_bytes = bytes(image)
+    parsed, gemini_ms, match_ms = await run_gemini_extraction(
+        db, bind, user, lang, voice_gemini.extract_from_image, photo_bytes, mime, lang,
+    )
+    if not parsed:
+        logger.info(
+            "photo_parse provider=gemini empty=1 image_bytes=%d gemini_ms=%.0f total_ms=%.0f",
+            len(photo_bytes), gemini_ms, (time.perf_counter() - t0) * 1000,
+        )
+        return {"transcript": "", "meal_type": None, "water_ml": 0, "items": [], "provider": "gemini"}
+    await run_in_threadpool(plans.record_ai_usage, db, user.id, "photo")
+    logger.info(
+        "photo_parse provider=gemini image_bytes=%d gemini_ms=%.0f match_ms=%.0f total_ms=%.0f",
+        len(photo_bytes), gemini_ms, match_ms, (time.perf_counter() - t0) * 1000,
+    )
+    return parsed

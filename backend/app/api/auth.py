@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from app.core import config
 from app.database import get_db
 from app.dependencies.auth import (
     current_user,
@@ -11,6 +12,7 @@ from app.dependencies.auth import (
     validate_telegram_profile,
 )
 from app.models.models import User
+from app.services import plans
 from app.services.mobile_auth import (
     approve_or_deny_challenge,
     create_challenge,
@@ -25,7 +27,9 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 public_router = APIRouter(prefix="/auth/mobile", tags=["mobile-auth"])
 
 
-def _serialize_user(user: User) -> dict:
+def _serialize_user(user: User, db: Session | None = None) -> dict:
+    user_is_pro = plans.is_pro(user)
+    ai_daily_used = plans.count_user_ai_usage_today(db, user) if db is not None else 0
     return {
         "id": user.id,
         "telegram_id": user.telegram_id,
@@ -37,12 +41,19 @@ def _serialize_user(user: User) -> dict:
         "carbs_target": user.carbs_target,
         "fat_target": user.fat_target,
         "water_target_ml": user.water_target_ml,
+        "evening_reminder_enabled": user.evening_reminder_hour is not None,
+        "evening_reminder_hour": user.evening_reminder_hour,
+        "is_pro": user_is_pro,
+        "pro_until": user.pro_until.isoformat() if user.pro_until else None,
+        "pro_enforcement_enabled": config.PRO_ENFORCEMENT_ENABLED,
+        "ai_daily_used": ai_daily_used,
+        "ai_daily_limit": None if (user_is_pro or not config.PRO_ENFORCEMENT_ENABLED) else config.FREE_AI_DAILY_LIMIT,
     }
 
 
 @router.get("/me")
-def me(user: User = Depends(current_user)):
-    return _serialize_user(user)
+def me(db: Session = Depends(get_db), user: User = Depends(current_user)):
+    return _serialize_user(user, db)
 
 
 class PreferencesInput(BaseModel):
@@ -72,6 +83,27 @@ def update_preferences(
         "carbs_target": user.carbs_target,
         "fat_target": user.fat_target,
         "water_target_ml": user.water_target_ml,
+    }
+
+
+class ReminderInput(BaseModel):
+    enabled: bool
+    hour: int = Field(default=20, ge=0, le=23)
+    tz_offset_min: int = Field(default=120, ge=-720, le=840)
+
+
+@router.patch("/reminder")
+def update_reminder(
+    payload: ReminderInput,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+):
+    user.evening_reminder_hour = payload.hour if payload.enabled else None
+    user.reminder_tz_offset_min = payload.tz_offset_min
+    db.commit()
+    return {
+        "evening_reminder_enabled": user.evening_reminder_hour is not None,
+        "evening_reminder_hour": user.evening_reminder_hour,
     }
 
 
