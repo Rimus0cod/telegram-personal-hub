@@ -83,7 +83,15 @@ export function useTabSwipe<T extends string>({
     }
   };
 
-  useEffect(() => cancelResetTimer, []);
+  useEffect(
+    () => () => {
+      cancelResetTimer();
+      clearStageStyle(stageRef?.current ?? null);
+    },
+    // stageRef is a stable React ref object; clear any pending animation style on unmount.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
 
   const reset = () => {
     gestureRef.current = null;
@@ -132,6 +140,12 @@ export function useTabSwipe<T extends string>({
   };
 
   const onTouchStart = (event: TouchEvent<HTMLElement>) => {
+    // Always finish any pending spring-back before early exits so a tap/scroll
+    // cannot cancel the cleanup timer and leave transform/will-change stuck.
+    if (resetTimerRef.current !== null) {
+      cancelResetTimer();
+      clearStageStyle(stageRef?.current ?? null);
+    }
     if (!enabled || !tabs.includes(current)) {
       reset();
       return;
@@ -155,7 +169,6 @@ export function useTabSwipe<T extends string>({
       return;
     }
 
-    cancelResetTimer();
     gestureRef.current = {
       startX: touch.clientX,
       startY: touch.clientY,

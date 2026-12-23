@@ -149,4 +149,25 @@ describe('useTabSwipe', () => {
     swipeGesture(screen.getByTestId('chip-2'), 120, 200, 260, 200);
     expect(onSelectRight).toHaveBeenCalledWith('home', 'right');
   });
+
+  it('clears stuck transform and willChange when tapped during spring-back', () => {
+    const onSelect = vi.fn();
+    render(<Harness current="workout" onSelect={onSelect} />);
+    const area = screen.getByTestId('swipe-area');
+    const stage = screen.getByTestId('stage');
+
+    // Short horizontal drag (below 56px trigger) starts springBack with translate3d(0, 0, 0).
+    swipeGesture(area, 200, 200, 175, 200);
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(stage.style.transform).toBe('translate3d(0px, 0px, 0px)');
+    expect(stage.style.willChange).toBe('transform, opacity');
+
+    // An immediate tap before the 250ms cleanup timer must clear inline styles.
+    fireEvent.touchStart(area, { touches: [{ clientX: 180, clientY: 200 }] });
+    fireEvent.touchEnd(area);
+
+    expect(stage.style.transform).toBe('');
+    expect(stage.style.willChange).toBe('');
+    expect(stage.style.opacity).toBe('');
+  });
 });

@@ -42,14 +42,28 @@ export function saveThemePreference(pref: ThemePreference): void {
   }
 }
 
+interface TelegramThemeWebApp {
+  colorScheme?: string;
+  themeParams?: {
+    bg_color?: string;
+  };
+  setHeaderColor?: (color: string) => void;
+  setBackgroundColor?: (color: string) => void;
+  onEvent?: (eventType: string, callback: () => void) => void;
+  offEvent?: (eventType: string, callback: () => void) => void;
+}
+
+function getTgWebApp(): TelegramThemeWebApp | undefined {
+  if (typeof window === 'undefined') return undefined;
+  return (window as unknown as { Telegram?: { WebApp?: TelegramThemeWebApp } }).Telegram?.WebApp;
+}
+
 export function resolveEffectiveTheme(pref: ThemePreference): EffectiveTheme {
   if (pref === 'light' || pref === 'dark') {
     return pref;
   }
   if (typeof window !== 'undefined') {
-    const tgScheme = (
-      window as unknown as { Telegram?: { WebApp?: { colorScheme?: string } } }
-    ).Telegram?.WebApp?.colorScheme;
+    const tgScheme = getTgWebApp()?.colorScheme;
     if (tgScheme === 'dark' || tgScheme === 'light') {
       return tgScheme;
     }
@@ -64,13 +78,24 @@ export function resolveEffectiveTheme(pref: ThemePreference): EffectiveTheme {
 
 export function applyTheme(pref: ThemePreference): EffectiveTheme {
   const effective = resolveEffectiveTheme(pref);
+  const bg = effective === 'dark' ? '#15171c' : '#f5f6f8';
   if (typeof document !== 'undefined') {
     document.documentElement.dataset.theme = effective;
     document.documentElement.dataset.themePref = pref;
     document.documentElement.style.colorScheme = effective;
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) {
-      meta.setAttribute('content', effective === 'dark' ? '#15171c' : '#f5f6f8');
+      meta.setAttribute('content', bg);
+    }
+  }
+  const tg = getTgWebApp();
+  if (tg) {
+    try {
+      const targetColor = pref === 'system' ? tg.themeParams?.bg_color || bg : bg;
+      tg.setHeaderColor?.(targetColor);
+      tg.setBackgroundColor?.(targetColor);
+    } catch {
+      // Ignore WebView bridge errors on older Telegram clients.
     }
   }
   if (isNativeAndroid() && typeof SystemUi?.setAppearance === 'function') {
@@ -95,16 +120,27 @@ export function useThemePreference() {
 
   useEffect(() => {
     setEffectiveTheme(applyTheme(preference));
-    if (preference !== 'system' || typeof window === 'undefined' || !window.matchMedia) {
+    if (preference !== 'system' || typeof window === 'undefined') {
       return;
     }
-    const mq = window.matchMedia('(prefers-color-scheme: dark)');
     const onChange = () => {
       setEffectiveTheme(applyTheme('system'));
     };
-    mq.addEventListener?.('change', onChange);
+    const mq = window.matchMedia?.('(prefers-color-scheme: dark)');
+    mq?.addEventListener?.('change', onChange);
+    const tg = getTgWebApp();
+    try {
+      tg?.onEvent?.('themeChanged', onChange);
+    } catch {
+      // Ignore bridge errors.
+    }
     return () => {
-      mq.removeEventListener?.('change', onChange);
+      mq?.removeEventListener?.('change', onChange);
+      try {
+        tg?.offEvent?.('themeChanged', onChange);
+      } catch {
+        // Ignore bridge errors.
+      }
     };
   }, [preference]);
 

@@ -56,6 +56,20 @@
   --shadow-lg: 0 8px 24px rgba(0, 0, 0, 0.32);
 }
 
+:root[data-theme-pref='light'] {
+  --bg: #f5f6f8;
+  --surface: #ffffff;
+  --text: #171717;
+  --muted: color-mix(in srgb, #737373 65%, var(--text));
+}
+
+:root[data-theme-pref='dark'] {
+  --bg: #15171c;
+  --surface: #202127;
+  --text: #ededed;
+  --muted: color-mix(in srgb, #9ca3af 65%, var(--text));
+}
+
 * { box-sizing: border-box; }
 html, body, #root { min-height: 100%; }
 body { margin: 0; background: var(--bg); color: var(--text); }

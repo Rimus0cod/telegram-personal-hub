@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { LoaderCircle, Sparkles, X } from 'lucide-react';
 import { request } from './api/client';
@@ -190,73 +191,75 @@ export default function OnboardingCard({
         </div>
       </section>
 
-      {sheetOpen && (
-        <div
-          className="sheet-backdrop"
-          onClick={() => {
-            if (!saving) {
-              setSheetOpen(false);
-              setError('');
-            }
-          }}
-        >
-          <section
-            className="sheet onboarding-sheet"
-            role="dialog"
-            aria-modal="true"
-            aria-label={t('Быстрая настройка целей')}
-            onClick={(event) => event.stopPropagation()}
+      {sheetOpen &&
+        createPortal(
+          <div
+            className="sheet-backdrop"
+            onClick={() => {
+              if (!saving) {
+                setSheetOpen(false);
+                setError('');
+              }
+            }}
           >
-            <div className="sheet-head">
-              <div>
-                <b>{t('Быстрая настройка целей')}</b>
-                <small>{t('Формула Миффлина — Сан-Жеора · ориентир, не медицинская норма')}</small>
+            <section
+              className="sheet onboarding-sheet"
+              role="dialog"
+              aria-modal="true"
+              aria-label={t('Быстрая настройка целей')}
+              onClick={(event) => event.stopPropagation()}
+            >
+              <div className="sheet-head">
+                <div>
+                  <b>{t('Быстрая настройка целей')}</b>
+                  <small>{t('Формула Миффлина — Сан-Жеора · ориентир, не медицинская норма')}</small>
+                </div>
+                <button
+                  type="button"
+                  className="icon"
+                  disabled={saving}
+                  onClick={() => {
+                    setSheetOpen(false);
+                    setError('');
+                  }}
+                  aria-label={t('Закрыть')}
+                >
+                  <X size={19} />
+                </button>
               </div>
-              <button
-                type="button"
-                className="icon"
-                disabled={saving}
-                onClick={() => {
-                  setSheetOpen(false);
-                  setError('');
-                }}
-                aria-label={t('Закрыть')}
-              >
-                <X size={19} />
-              </button>
-            </div>
-            <div className="sheet-body">
-              <AutoGoalsForm
-                sex={sex}
-                onSexChange={setSex}
-                age={age}
-                onAgeChange={setAge}
-                height={height}
-                onHeightChange={setHeight}
-                weight={weight}
-                onWeightChange={setWeight}
-                activity={activity}
-                onActivityChange={setActivity}
-                goal={goal}
-                onGoalChange={setGoal}
-                calculated={autoCalculated}
-                error={error}
-              />
-            </div>
-            <div className="sheet-actions onboarding-sheet-actions">
-              <button
-                type="button"
-                className="primary-button"
-                disabled={!autoCalculated || saving}
-                onClick={() => void applyGoals()}
-              >
-                {saving && <LoaderCircle className="spin" size={16} />}
-                <span>{t('Применить цели')}</span>
-              </button>
-            </div>
-          </section>
-        </div>
-      )}
+              <div className="sheet-body">
+                <AutoGoalsForm
+                  sex={sex}
+                  onSexChange={setSex}
+                  age={age}
+                  onAgeChange={setAge}
+                  height={height}
+                  onHeightChange={setHeight}
+                  weight={weight}
+                  onWeightChange={setWeight}
+                  activity={activity}
+                  onActivityChange={setActivity}
+                  goal={goal}
+                  onGoalChange={setGoal}
+                  calculated={autoCalculated}
+                  error={error}
+                />
+              </div>
+              <div className="sheet-actions onboarding-sheet-actions">
+                <button
+                  type="button"
+                  className="primary-button"
+                  disabled={!autoCalculated || saving}
+                  onClick={() => void applyGoals()}
+                >
+                  {saving && <LoaderCircle className="spin" size={16} />}
+                  <span>{t('Применить цели')}</span>
+                </button>
+              </div>
+            </section>
+          </div>,
+          document.body,
+        )}
     </>
   );
 }
