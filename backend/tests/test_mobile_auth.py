@@ -284,3 +284,107 @@ def test_private_android_release(auth_client, monkeypatch, tmp_path):
     assert client.get(latest, headers=headers).status_code == 503
     assert client.post("/api/v1/auth/mobile/logout", headers=headers).status_code == 204
     assert client.get(url, headers=headers).status_code == 401
+
+
+def _signed_tma_init_data(bot_token: str, user_payload: dict, auth_date: int | None = None) -> str:
+    from urllib.parse import urlencode
+
+    fields = {
+        "auth_date": str(auth_date if auth_date is not None else int(time.time())),
+        "user": json.dumps(user_payload, separators=(",", ":")),
+    }
+    data = "\n".join(f"{k}={v}" for k, v in sorted(fields.items()))
+    secret = hmac.new(b"WebAppData", bot_token.encode("utf-8"), hashlib.sha256).digest()
+    fields["hash"] = hmac.new(secret, data.encode("utf-8"), hashlib.sha256).hexdigest()
+    return urlencode(fields)
+
+
+def test_tma_session_exchange_refresh_and_isolation(auth_client, monkeypatch):
+    from app.services import telegram_auth
+
+    client, _ = auth_client
+    bot_token = "test-tma-token"
+    monkeypatch.setattr(app_config, "BOT_TOKEN", bot_token)
+    monkeypatch.setattr(telegram_auth, "BOT_TOKEN", bot_token)
+
+    init_a = _signed_tma_init_data(bot_token, {"id": 5001, "first_name": "Alice", "username": "alice"})
+    init_b = _signed_tma_init_data(bot_token, {"id": 5002, "first_name": "Bob", "username": "bob"})
+
+    res_a = client.post("/api/v1/auth/tma/session", headers={"Authorization": f"tma {init_a}"})
+    assert res_a.status_code == 200, res_a.text
+    data_a = res_a.json()
+    assert data_a["access_token"]
+    assert data_a["refresh_token"]
+    assert data_a["expires_in"] > 0
+    assert data_a["user"]["telegram_id"] == 5001
+
+    headers_a = {"Authorization": f"Bearer {data_a['access_token']}"}
+    me_a = client.get("/api/v1/auth/me", headers=headers_a)
+    assert me_a.status_code == 200
+    assert me_a.json()["telegram_id"] == 5001
+
+    note_res = client.post("/api/v1/notes", json={"title": "Alice secret", "content": "private"}, headers=headers_a)
+    assert note_res.status_code == 201
+    note_id = note_res.json()["id"]
+
+    # Refresh rotates the TMA session just like mobile sessions.
+    refresh_res = client.post(
+        "/api/v1/auth/mobile/refresh",
+        json={"refresh_token": data_a["refresh_token"]},
+    )
+    assert refresh_res.status_code == 200, refresh_res.text
+    rotated = refresh_res.json()
+    assert rotated["access_token"] != data_a["access_token"]
+    assert rotated["refresh_token"] != data_a["refresh_token"]
+    assert client.get(
+        "/api/v1/auth/me",
+        headers={"Authorization": f"Bearer {rotated['access_token']}"},
+    ).status_code == 200
+
+    # User B gets an isolated session and cannot read Alice's notes.
+    res_b = client.post("/api/v1/auth/tma/session", headers={"Authorization": f"tma {init_b}"})
+    assert res_b.status_code == 200, res_b.text
+    headers_b = {"Authorization": f"Bearer {res_b.json()['access_token']}"}
+    notes_b = client.get("/api/v1/notes", headers=headers_b)
+    assert notes_b.status_code == 200
+    assert all(item["id"] != note_id for item in notes_b.json())
+    assert client.get(f"/api/v1/notes/{note_id}", headers=headers_b).status_code == 404
+
+
+def test_tma_session_rejects_missing_bearer_invalid_and_expired(auth_client, monkeypatch):
+    from app.services import telegram_auth
+
+    client, _ = auth_client
+    bot_token = "test-tma-token"
+    monkeypatch.setattr(app_config, "BOT_TOKEN", bot_token)
+    monkeypatch.setattr(telegram_auth, "BOT_TOKEN", bot_token)
+
+    assert client.post("/api/v1/auth/tma/session").status_code == 401
+
+    valid_init = _signed_tma_init_data(bot_token, {"id": 5003, "first_name": "Carol"})
+    valid_res = client.post("/api/v1/auth/tma/session", headers={"Authorization": f"tma {valid_init}"})
+    assert valid_res.status_code == 200
+    bearer_token = valid_res.json()["access_token"]
+
+    # Bearer token must never mint a fresh session.
+    assert client.post(
+        "/api/v1/auth/tma/session",
+        headers={"Authorization": f"Bearer {bearer_token}"},
+    ).status_code == 401
+
+    # Invalid signature rejected.
+    assert client.post(
+        "/api/v1/auth/tma/session",
+        headers={"Authorization": f"tma {valid_init}tampered"},
+    ).status_code == 401
+
+    # Expired initData rejected.
+    expired_init = _signed_tma_init_data(
+        bot_token,
+        {"id": 5003, "first_name": "Carol"},
+        auth_date=int(time.time()) - 90_000,
+    )
+    assert client.post(
+        "/api/v1/auth/tma/session",
+        headers={"Authorization": f"tma {expired_init}"},
+    ).status_code == 401

@@ -6,6 +6,7 @@ import {
   parseRetryAfterMs,
   request,
 } from './client';
+import { resetTmaSessionForTests, setTmaSessionForTests } from './tmaSession';
 
 function setTelegramInitData(initData: string | undefined) {
   if (initData === undefined) {
@@ -84,6 +85,7 @@ describe('request', () => {
   });
 
   afterEach(() => {
+    resetTmaSessionForTests();
     globalThis.fetch = originalFetch;
     if (originalWindow === undefined) {
       delete (globalThis as Record<string, unknown>).window;
@@ -231,5 +233,70 @@ describe('request', () => {
       status: null,
       code: 'aborted',
     });
+  });
+
+  it('sends Bearer token when a TMA session is active', async () => {
+    setTmaSessionForTests({
+      telegramUserId: 123,
+      accessToken: 'tma-access-1',
+      refreshToken: 'tma-refresh-1',
+      expiresAt: Date.now() + 30 * 60_000,
+    });
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) =>
+      new Response(JSON.stringify({ id: 1 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+    globalThis.fetch = fetchMock as typeof fetch;
+
+    const result = await request('/auth/me');
+    expect(result).toEqual({ id: 1 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [, init] = fetchMock.mock.calls[0];
+    expect((init?.headers as Record<string, string>).Authorization).toBe('Bearer tma-access-1');
+  });
+
+  it('refreshes an expired TMA session on 401 and retries once', async () => {
+    setTmaSessionForTests({
+      telegramUserId: 123,
+      accessToken: 'tma-access-old',
+      refreshToken: 'tma-refresh-old',
+      expiresAt: Date.now() - 1000,
+    });
+    const fetchMock = vi
+      .fn<(url: string, init?: RequestInit) => Promise<Response>>()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ detail: 'Invalid or expired session' }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            access_token: 'tma-access-new',
+            refresh_token: 'tma-refresh-new',
+            expires_in: 1800,
+            user: { id: 1, telegram_id: 123, first_name: 'Test' },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ id: 1, ok: true }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      );
+    globalThis.fetch = fetchMock as typeof fetch;
+
+    const result = await request('/auth/me');
+    expect(result).toEqual({ id: 1, ok: true });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock.mock.calls[1][0]).toBe('/api/v1/auth/mobile/refresh');
+    expect(
+      (fetchMock.mock.calls[2][1]?.headers as Record<string, string>).Authorization,
+    ).toBe('Bearer tma-access-new');
   });
 });

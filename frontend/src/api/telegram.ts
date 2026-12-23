@@ -26,6 +26,7 @@ export interface TelegramWebApp {
   };
   ready?: () => void;
   expand?: () => void;
+  close?: () => void;
   showConfirm?: (message: string, callback: (confirmed: boolean) => void) => void;
   BackButton?: TelegramBackButton;
   isVersionAtLeast?: (version: string) => boolean;

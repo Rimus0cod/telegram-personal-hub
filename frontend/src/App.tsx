@@ -11,10 +11,12 @@ import { request, type ApiError } from './api/client';
 import {
   getTelegramInitData,
   getTelegramUser,
+  getTelegramWebApp,
   initTelegramWebApp,
   useTelegramBackButton,
   useTelegramHomeScreen,
 } from './api/telegram';
+import { ensureTmaSession } from './api/tmaSession';
 import { getActiveSession, getProgramDetail, listPrograms, getSessionHistory } from './workout/api';
 import { workoutKeys } from './workout/queryKeys';
 import { findNextScheduledWorkout } from './workout/schedule-utils';
@@ -260,6 +262,18 @@ export default function App(){
  async function copyNote(note:any){try{await copyTextNative(`${note.title}\n\n${note.content||''}`);setNotice(t('Текст заметки скопирован'))}catch{setNotice(t('Не удалось скопировать текст на этом устройстве'))}}
  const list=[...(notes.data??[]),...(days.data??[]).map(dayNote)].sort((a,b)=>Date.parse(b.updated_at)-Date.parse(a.updated_at));
  const authExpired=Boolean((me.error as ApiError|null)?.isAuthExpired||(activeWorkout.error as ApiError|null)?.isAuthExpired);
+ useEffect(()=>{
+  if(!initData)return;
+  let cancelled=false;
+  void ensureTmaSession(initData,telegramUser?.id).then(session=>{
+   if(cancelled||!session)return;
+   const meErr=qc.getQueryState(['me'])?.error as ApiError|null|undefined;
+   const activeErr=qc.getQueryState(workoutKeys.sessions.active())?.error as ApiError|null|undefined;
+   if(meErr?.isAuthExpired)void qc.invalidateQueries({queryKey:['me']});
+   if(activeErr?.isAuthExpired)void qc.invalidateQueries({queryKey:workoutKeys.sessions.active()});
+  });
+  return()=>{cancelled=true};
+ },[initData,telegramUser?.id,qc]);
  async function handleMobileLogout(){await logoutMobileSession();clearAllUserWorkoutCaches();qc.clear();setNotice('')}
  const tabSwipe=useTabSwipe({
   tabs:SWIPE_TABS,
@@ -278,7 +292,10 @@ export default function App(){
  </header>}
  <div ref={stageRef} className={swipeAnim?`tab-stage tab-stage-${swipeAnim.dir}`:'tab-stage'} onAnimationEnd={e=>{if(e.target===e.currentTarget)setSwipeAnim(null)}}>
  {!authToken&&<section className="card warning">{t('Откройте приложение через Telegram-бота, чтобы войти и сохранять свои данные. В обычном браузере Telegram не передаёт данные безопасного входа.')}</section>}
- {authExpired&&<section className="card warning" role="alert">{t('Сессия Telegram истекла. Откройте приложение заново через бота.')}</section>}
+ {authExpired&&<section className="card warning auth-expired-banner" role="alert">
+   <span>{t('Сессия Telegram истекла. Откройте приложение заново через бота.')}</span>
+   <button type="button" className="secondary-button compact" onClick={()=>{const wa=getTelegramWebApp();if(typeof wa?.close==='function')wa.close();else window.location.reload()}}>{t('Открыть заново')}</button>
+ </section>}
  {notice&&<button type="button" role="status" aria-live="polite" className="notice" onClick={()=>setNotice('')}>{notice} <span>×</span></button>}
  {nativeOwner&&import.meta.env.VITE_PREVIEW!=='true'&&<AppUpdates key={'updates-'+nativeOwner} screen={tab}
    blocked={!!resolvedActiveWorkout||activeWorkout.isLoading||activeWorkout.isError||inWorkoutFullscreen}/>}

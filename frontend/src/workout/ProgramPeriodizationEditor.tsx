@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Copy, Plus, X } from 'lucide-react';
 import { friendlyError } from '../i18n';
 import { useI18n } from '../i18n-provider';
+import CustomSelect from '../CustomSelect';
 import { listTemplates } from './api';
 import { DAY_OF_WEEK_LABELS, WEEK_TYPE_LABELS, labelFor } from './labels';
 import { workoutKeys } from './queryKeys';
@@ -192,13 +193,15 @@ export function WeekForm({
         </label>
         <label className="workout-field-label">
           <span>{t('Тип недели')}</span>
-          <select value={weekType} onChange={(e) => setWeekType(e.target.value as WeekType)}>
-            {WEEK_TYPE_OPTIONS.map((type) => (
-              <option key={type} value={type}>
-                {labelFor(WEEK_TYPE_LABELS, type, t)}
-              </option>
-            ))}
-          </select>
+          <CustomSelect
+            value={weekType}
+            options={WEEK_TYPE_OPTIONS.map((type) => ({
+              value: type,
+              label: labelFor(WEEK_TYPE_LABELS, type, t),
+            }))}
+            onChange={(val) => setWeekType(val as WeekType)}
+            ariaLabel={t('Тип недели')}
+          />
         </label>
       </div>
       <input
@@ -341,20 +344,20 @@ export function WeekScheduleEditor({
               </label>
               {draft.enabled && (
                 <div className="workout-day-inputs">
-                  <select
+                  <CustomSelect
                     value={draft.templateId}
-                    onChange={(e) => updateDay(day, { templateId: e.target.value })}
-                    aria-label={t('Шаблон для {day}', {
+                    options={[
+                      { value: '', label: t('Без шаблона (пустой день)') },
+                      ...templates.map((tpl) => ({
+                        value: String(tpl.id),
+                        label: tpl.name,
+                      })),
+                    ]}
+                    onChange={(val) => updateDay(day, { templateId: val })}
+                    ariaLabel={t('Шаблон для {day}', {
                       day: labelFor(DAY_OF_WEEK_LABELS, day, t),
                     })}
-                  >
-                    <option value="">{t('Без шаблона (пустой день)')}</option>
-                    {templates.map((tpl) => (
-                      <option key={tpl.id} value={tpl.id}>
-                        {tpl.name}
-                      </option>
-                    ))}
-                  </select>
+                  />
                   <input
                     type="text"
                     maxLength={120}

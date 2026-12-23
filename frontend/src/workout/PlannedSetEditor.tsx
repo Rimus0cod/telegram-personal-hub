@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Download, Plus, RefreshCw, Search, Trash2, X } from 'lucide-react';
 import { friendlyError } from '../i18n';
 import { useI18n } from '../i18n-provider';
+import CustomSelect from '../CustomSelect';
 import { listExercises, listTemplates } from './api';
 import { localizeExerciseName } from './exerciseI18n';
 import { EQUIPMENT_LABELS, MUSCLE_GROUP_LABELS, SET_TYPE_LABELS, labelFor } from './labels';
@@ -244,13 +245,15 @@ export function AddPlannedSetForm({ disabled = false, onAdd }: AddPlannedSetForm
   return (
     <form className="workout-set-builder" onSubmit={handleSubmit}>
       <div className="workout-builder-row">
-        <select value={setType} onChange={(e) => setSetType(e.target.value as SetType)}>
-          {SET_TYPES.map((type) => (
-            <option key={type} value={type}>
-              {labelFor(SET_TYPE_LABELS, type, t)}
-            </option>
-          ))}
-        </select>
+        <CustomSelect
+          value={setType}
+          options={SET_TYPES.map((type) => ({
+            value: type,
+            label: labelFor(SET_TYPE_LABELS, type, t),
+          }))}
+          onChange={(val) => setSetType(val as SetType)}
+          ariaLabel={t('Тип подхода')}
+        />
         <input
           type="number"
           min={1}

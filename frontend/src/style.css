@@ -203,6 +203,13 @@ header {
   color: var(--warning);
   font-size: 12px;
 }
+.auth-expired-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
 .error {
   padding: 8px 12px;
   border-radius: 8px;

@@ -1227,10 +1227,11 @@ main.workout-main-fullscreen:has(.gym-exercise-strip) {
   justify-content: space-between;
 }
 
-.workout-builder-row:has(> select) {
+.workout-builder-row:has(> select, > .custom-select-trigger) {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 225px), 1fr));
 }
-.workout-builder-row > select { font-size: 13px; }
+.workout-builder-row > select,
+.workout-builder-row > .custom-select-trigger { font-size: 13px; }
 .workout-builder-row {
   display: grid;
   align-items: end;

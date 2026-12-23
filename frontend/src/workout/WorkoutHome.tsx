@@ -222,13 +222,11 @@ export default function WorkoutHome({
         </div>
       )}
 
-      {Boolean(resolvedError) && (
+      {Boolean(resolvedError) && !isAuthExpired && (
         <p className="workout-error" role="alert">
-          {isAuthExpired
-            ? t('Сессия Telegram истекла. Откройте приложение заново через бота.')
-            : t('Не удалось загрузить активную тренировку: {error}', {
-                error: friendlyError(resolvedError, t),
-              })}
+          {t('Не удалось загрузить активную тренировку: {error}', {
+            error: friendlyError(resolvedError, t),
+          })}
         </p>
       )}
 

@@ -3,6 +3,7 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tansta
 import { ArrowLeft, ChevronRight, Layers, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
 import { friendlyError } from '../i18n';
 import { useI18n } from '../i18n-provider';
+import CustomSelect from '../CustomSelect';
 import {
   createExercise,
   deleteExercise,
@@ -362,22 +363,30 @@ export default function WorkoutLibrary({ initData }: WorkoutLibraryProps) {
                 required
               />
               <div className="workout-builder-row">
-                <select value={formEquipment} onChange={(e) => setFormEquipment(e.target.value)}>
-                  <option value="">{t('Оборудование (необязательно)')}</option>
-                  {EQUIPMENT_OPTIONS.map((opt) => (
-                    <option key={opt} value={opt}>
-                      {labelFor(EQUIPMENT_LABELS, opt, t)}
-                    </option>
-                  ))}
-                </select>
-                <select value={formMovement} onChange={(e) => setFormMovement(e.target.value)}>
-                  <option value="">{t('Тип движения (необязательно)')}</option>
-                  {Object.keys(MOVEMENT_TYPE_LABELS).map((opt) => (
-                    <option key={opt} value={opt}>
-                      {labelFor(MOVEMENT_TYPE_LABELS, opt, t)}
-                    </option>
-                  ))}
-                </select>
+                <CustomSelect
+                  value={formEquipment}
+                  options={[
+                    { value: '', label: t('Оборудование (необязательно)') },
+                    ...EQUIPMENT_OPTIONS.map((opt) => ({
+                      value: opt,
+                      label: labelFor(EQUIPMENT_LABELS, opt, t),
+                    })),
+                  ]}
+                  onChange={setFormEquipment}
+                  ariaLabel={t('Оборудование')}
+                />
+                <CustomSelect
+                  value={formMovement}
+                  options={[
+                    { value: '', label: t('Тип движения (необязательно)') },
+                    ...Object.keys(MOVEMENT_TYPE_LABELS).map((opt) => ({
+                      value: opt,
+                      label: labelFor(MOVEMENT_TYPE_LABELS, opt, t),
+                    })),
+                  ]}
+                  onChange={setFormMovement}
+                  ariaLabel={t('Тип движения')}
+                />
               </div>
               <div className="workout-detail-block">
                 <small>{t('Основные мышцы')}</small>
@@ -466,22 +475,30 @@ export default function WorkoutLibrary({ initData }: WorkoutLibraryProps) {
             required
           />
           <div className="workout-builder-row">
-            <select value={formEquipment} onChange={(e) => setFormEquipment(e.target.value)}>
-              <option value="">{t('Оборудование (необязательно)')}</option>
-              {EQUIPMENT_OPTIONS.map((opt) => (
-                <option key={opt} value={opt}>
-                  {labelFor(EQUIPMENT_LABELS, opt, t)}
-                </option>
-              ))}
-            </select>
-            <select value={formMovement} onChange={(e) => setFormMovement(e.target.value)}>
-              <option value="">{t('Тип движения (необязательно)')}</option>
-              {Object.keys(MOVEMENT_TYPE_LABELS).map((opt) => (
-                <option key={opt} value={opt}>
-                  {labelFor(MOVEMENT_TYPE_LABELS, opt, t)}
-                </option>
-              ))}
-            </select>
+            <CustomSelect
+              value={formEquipment}
+              options={[
+                { value: '', label: t('Оборудование (необязательно)') },
+                ...EQUIPMENT_OPTIONS.map((opt) => ({
+                  value: opt,
+                  label: labelFor(EQUIPMENT_LABELS, opt, t),
+                })),
+              ]}
+              onChange={setFormEquipment}
+              ariaLabel={t('Оборудование')}
+            />
+            <CustomSelect
+              value={formMovement}
+              options={[
+                { value: '', label: t('Тип движения (необязательно)') },
+                ...Object.keys(MOVEMENT_TYPE_LABELS).map((opt) => ({
+                  value: opt,
+                  label: labelFor(MOVEMENT_TYPE_LABELS, opt, t),
+                })),
+              ]}
+              onChange={setFormMovement}
+              ariaLabel={t('Тип движения')}
+            />
           </div>
           <div className="workout-detail-block">
             <small>{t('Основные мышцы')}</small>

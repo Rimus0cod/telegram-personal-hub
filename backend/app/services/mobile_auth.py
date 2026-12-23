@@ -174,6 +174,31 @@ def get_challenge_status(db: Session, challenge_id: str) -> str:
     return row.status
 
 
+def create_user_session(
+    db: Session,
+    *,
+    user: User,
+    device_name: str,
+) -> tuple[str, str, int]:
+    now = _utc_now()
+    access_token = generate_secret_token()
+    refresh_token = generate_secret_token()
+    session = UserSession(
+        user_id=user.id,
+        device_name=(device_name or "Unknown").strip()[:120] or "Unknown",
+        access_token_hash=hash_token(access_token),
+        refresh_token_hash=hash_token(refresh_token),
+        previous_refresh_token_hash=None,
+        access_expires_at=now + timedelta(seconds=ACCESS_TOKEN_TTL_SECONDS),
+        refresh_expires_at=now + timedelta(seconds=REFRESH_TOKEN_TTL_SECONDS),
+        created_at=now,
+        last_used_at=now,
+    )
+    db.add(session)
+    db.commit()
+    return access_token, refresh_token, ACCESS_TOKEN_TTL_SECONDS
+
+
 def exchange_challenge(
     db: Session,
     *,
@@ -213,22 +238,12 @@ def exchange_challenge(
         db.rollback()
         raise HTTPException(404, "User not found")
 
-    access_token = generate_secret_token()
-    refresh_token = generate_secret_token()
-    session = UserSession(
-        user_id=user.id,
+    access_token, refresh_token, expires_in = create_user_session(
+        db,
+        user=user,
         device_name=row.device_name,
-        access_token_hash=hash_token(access_token),
-        refresh_token_hash=hash_token(refresh_token),
-        previous_refresh_token_hash=None,
-        access_expires_at=now + timedelta(seconds=ACCESS_TOKEN_TTL_SECONDS),
-        refresh_expires_at=now + timedelta(seconds=REFRESH_TOKEN_TTL_SECONDS),
-        created_at=now,
-        last_used_at=now,
     )
-    db.add(session)
-    db.commit()
-    return user, access_token, refresh_token, ACCESS_TOKEN_TTL_SECONDS
+    return user, access_token, refresh_token, expires_in
 
 
 def refresh_session(db: Session, *, refresh_token: str) -> tuple[User, str, str, int]:

@@ -1,5 +1,11 @@
 import { getTelegramInitData } from './telegram';
 import { getMobileAccessToken, refreshMobileSession } from './mobileAuth';
+import {
+  exchangeTmaSession,
+  getTmaAccessToken,
+  hasTmaRefreshToken,
+  refreshTmaSession,
+} from './tmaSession';
 
 const API_BASE = import.meta.env.VITE_API_URL || '';
 const DEFAULT_TIMEOUT_MS = 15_000;
@@ -194,12 +200,15 @@ async function requestInternal<T = any>(
       : undefined;
 
   const initData = getTelegramInitData();
+  const tmaAccessToken = initData ? getTmaAccessToken() : '';
   const mobileAccessToken = initData ? '' : getMobileAccessToken();
-  const authHeader = initData
-    ? `tma ${initData}`
-    : mobileAccessToken
-      ? `Bearer ${mobileAccessToken}`
-      : 'tma ';
+  const authHeader = tmaAccessToken
+    ? `Bearer ${tmaAccessToken}`
+    : initData
+      ? `tma ${initData}`
+      : mobileAccessToken
+        ? `Bearer ${mobileAccessToken}`
+        : 'tma ';
 
   const requestHeaders: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -249,6 +258,20 @@ async function requestInternal<T = any>(
     const rawText = response.status === 204 ? '' : await response.text();
 
     if (!response.ok) {
+      if (response.status === 401 && initData && (tmaAccessToken || hasTmaRefreshToken()) && !hasRetriedRefresh) {
+        if (timerId !== undefined) globalThis.clearTimeout(timerId);
+        if (callerSignal) callerSignal.removeEventListener('abort', onCallerAbort);
+        const refreshed = hasTmaRefreshToken() ? await refreshTmaSession() : null;
+        if (refreshed) {
+          return requestInternal<T>(path, options, true);
+        }
+        if (tmaAccessToken) {
+          const exchanged = await exchangeTmaSession(initData);
+          if (exchanged) {
+            return requestInternal<T>(path, options, true);
+          }
+        }
+      }
       if (response.status === 401 && !initData && mobileAccessToken && !hasRetriedRefresh) {
         if (timerId !== undefined) globalThis.clearTimeout(timerId);
         if (callerSignal) callerSignal.removeEventListener('abort', onCallerAbort);

@@ -16,12 +16,14 @@ from app.services import plans
 from app.services.mobile_auth import (
     approve_or_deny_challenge,
     create_challenge,
+    create_user_session,
     exchange_challenge,
     get_challenge_status,
     refresh_session,
     revoke_session_by_access_token,
     verify_bot_signature,
 )
+from app.services.telegram_auth import validate_init_data
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 public_router = APIRouter(prefix="/auth/mobile", tags=["mobile-auth"])
@@ -54,6 +56,29 @@ def _serialize_user(user: User, db: Session | None = None) -> dict:
 @router.get("/me")
 def me(db: Session = Depends(get_db), user: User = Depends(current_user)):
     return _serialize_user(user, db)
+
+
+@router.post("/tma/session")
+def tma_session(
+    authorization: str | None = Header(default=None),
+    db: Session = Depends(get_db),
+):
+    if not authorization or not authorization.startswith("tma "):
+        raise HTTPException(401, "Telegram initData required")
+    data = validate_init_data(authorization[4:])
+    profile = validate_telegram_profile(data)
+    user = upsert_telegram_user(db, profile)
+    access_token, refresh_token, expires_in = create_user_session(
+        db,
+        user=user,
+        device_name="Telegram Mini App",
+    )
+    return {
+        "access_token": access_token,
+        "refresh_token": refresh_token,
+        "expires_in": expires_in,
+        "user": _serialize_user(user, db),
+    }
 
 
 class PreferencesInput(BaseModel):

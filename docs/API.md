@@ -25,11 +25,19 @@ Regenerate with `python -m tools.api_index` from backend. The CI test compares t
 | `/api/v1/auth/mobile/start` | POST |
 | `/api/v1/auth/mobile/status/{challenge_id}` | GET |
 | `/api/v1/auth/preferences` | PATCH |
+| `/api/v1/auth/reminder` | PATCH |
+| `/api/v1/auth/tma/session` | POST |
+| `/api/v1/bot/admin/pro` | POST |
+| `/api/v1/bot/admin/stats` | POST |
+| `/api/v1/bot/billing/activate-pro` | POST |
 | `/api/v1/focus/sessions` | GET, POST |
 | `/api/v1/focus/stats` | GET |
 | `/api/v1/notes` | GET, POST |
 | `/api/v1/notes/{note_id}` | DELETE, GET, PATCH |
 | `/api/v1/nutrition` | GET, POST |
+| `/api/v1/nutrition/bot/log` | POST |
+| `/api/v1/nutrition/bot/parse` | POST |
+| `/api/v1/nutrition/bot/reminders/due` | POST |
 | `/api/v1/nutrition/catalog` | POST |
 | `/api/v1/nutrition/catalog-items` | GET |
 | `/api/v1/nutrition/catalog-search` | GET |
@@ -42,6 +50,7 @@ Regenerate with `python -m tools.api_index` from backend. The CI test compares t
 | `/api/v1/nutrition/parse-text` | POST |
 | `/api/v1/nutrition/personal-foods` | GET, POST |
 | `/api/v1/nutrition/personal-foods/{personal_food_id}` | DELETE, PATCH |
+| `/api/v1/nutrition/photo-parse` | POST |
 | `/api/v1/nutrition/recipes` | GET, POST |
 | `/api/v1/nutrition/recipes/{recipe_id}` | DELETE |
 | `/api/v1/nutrition/voice-options` | GET |
@@ -49,6 +58,8 @@ Regenerate with `python -m tools.api_index` from backend. The CI test compares t
 | `/api/v1/nutrition/{meal_id}` | DELETE, PATCH |
 | `/api/v1/planner/days` | GET |
 | `/api/v1/planner/days/{day}` | GET, PUT |
+| `/api/v1/progress/nutrition` | GET |
+| `/api/v1/progress/streak` | GET |
 | `/api/v1/progress/training` | GET |
 | `/api/v1/progress/water` | GET |
 | `/api/v1/progress/water/{day}` | PUT |
@@ -59,6 +70,7 @@ Regenerate with `python -m tools.api_index` from backend. The CI test compares t
 | `/api/v1/tasks/{task_id}` | DELETE, GET, PATCH |
 | `/api/v1/workouts/exercises` | GET, POST |
 | `/api/v1/workouts/exercises/{exercise_id}` | DELETE, GET, PATCH |
+| `/api/v1/workouts/exercises/{exercise_id}/history` | GET |
 | `/api/v1/workouts/exercises/{exercise_id}/previous` | GET |
 | `/api/v1/workouts/muscle-groups` | GET |
 | `/api/v1/workouts/programs` | GET, POST |
@@ -83,6 +95,7 @@ Regenerate with `python -m tools.api_index` from backend. The CI test compares t
 | `/api/v1/workouts/sessions/{session_id}` | GET, PATCH |
 | `/api/v1/workouts/sessions/{session_id}/abandon` | POST |
 | `/api/v1/workouts/sessions/{session_id}/exercises` | POST |
+| `/api/v1/workouts/sessions/{session_id}/exercises/reorder` | POST |
 | `/api/v1/workouts/sessions/{session_id}/exercises/{exercise_id}` | DELETE, PATCH |
 | `/api/v1/workouts/sessions/{session_id}/exercises/{exercise_id}/sets` | POST |
 | `/api/v1/workouts/sessions/{session_id}/finish` | POST |
