@@ -39,6 +39,7 @@ import { copyTextNative } from './native/nativeUtils';
 import AppUpdates from './native/AppUpdates';
 import DailyActivity from './DailyActivity';
 import HealthSteps from './native/HealthSteps';
+import OnboardingCard from './OnboardingCard';
 import { useAndroidBackButton } from './native/useAndroidBackButton';
 import { useThemePreference, type ThemePreference } from './theme';
 import { useVoiceAiPreference } from './voiceAiPreference';
@@ -361,6 +362,7 @@ export default function App(){
  </>}
  {tab==='progress'&&authToken&&<Progress day={day}/>}
  {tab==='home'&&<>
+ {authToken&&me.data&&!resolvedActiveWorkout&&<OnboardingCard profile={me.data} day={day} onSaved={msg=>setNotice(msg)}/>}
  {authToken&&<TodayFood day={day} profile={me.data} profileError={me.isError} onOpen={()=>go('nutrition')}/>}
  {finishedToday&&!resolvedActiveWorkout&&<section className="home-workout-card">
    <div className="home-workout-info">

@@ -746,3 +746,53 @@ body:has(.delete-note[open]) { overflow:hidden }
   .custom-select-chevron,
   nav button svg { transition: none; }
 }
+
+/* First-run Kcal/macro onboarding */
+.onboarding-card {
+  display: grid;
+  gap: 8px;
+  border-color: color-mix(in srgb, var(--accent) 28%, var(--border));
+}
+.onboarding-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.onboarding-card-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.onboarding-card-icon {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  flex: none;
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+.onboarding-card-title b {
+  font-size: 14px;
+  font-weight: 600;
+}
+.onboarding-card > small {
+  font-size: 12px;
+  line-height: 1.4;
+}
+.onboarding-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 2px;
+}
+.onboarding-sheet { min-height: 0; }
+.onboarding-sheet-actions {
+  grid-template-columns: minmax(0, 1fr);
+}
+.onboarding-sheet-actions .primary-button {
+  width: 100%;
+}

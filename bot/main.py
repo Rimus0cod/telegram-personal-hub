@@ -1,14 +1,17 @@
 import asyncio
 import hashlib
 import hmac
+import html
 import json
 import time
 import aiohttp
 from aiogram import Bot, Dispatcher, F, Router
+from aiogram.enums import ParseMode
 from aiogram.filters import CommandStart, Command
 from aiogram.filters.command import CommandObject
 from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton, WebAppInfo
-from config import BACKEND_INTERNAL_URL, BOT_TOKEN, WEBAPP_URL
+from config import ANDROID_APK_URL, BACKEND_INTERNAL_URL, BOT_TOKEN, WEBAPP_URL
+from messages import format_welcome, get_msg
 
 router = Router()
 
@@ -40,59 +43,67 @@ async def _post_mobile_auth_decision(nonce: str, approved: bool, user) -> tuple[
 
 @router.message(CommandStart())
 async def start(message: Message, command: CommandObject):
+    user_lang = message.from_user.language_code if message.from_user else None
     args = (command.args or "").strip()
     if args.startswith("auth_"):
         nonce = args[5:].strip()
         if len(nonce) < 8:
-            await message.answer("Invalid or expired login link. Please request a new login in Personal Hub.")
+            await message.answer(get_msg(user_lang, "auth_invalid"))
             return
         keyboard = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="✅ Confirm login to Personal Hub", callback_data=f"mobile_auth_approve:{nonce}")],
-            [InlineKeyboardButton(text="❌ Cancel", callback_data=f"mobile_auth_deny:{nonce}")],
+            [InlineKeyboardButton(text=get_msg(user_lang, "auth_confirm_btn"), callback_data=f"mobile_auth_approve:{nonce}")],
+            [InlineKeyboardButton(text=get_msg(user_lang, "auth_cancel_btn"), callback_data=f"mobile_auth_deny:{nonce}")],
         ])
-        await message.answer(
-            "Confirm signing in to your Personal Hub Android app with this Telegram account?",
-            reply_markup=keyboard,
-        )
+        await message.answer(get_msg(user_lang, "auth_prompt"), reply_markup=keyboard)
         return
 
-    keyboard = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Open Personal Hub", web_app=WebAppInfo(url=WEBAPP_URL))]])
-    await message.answer(f"Hi {message.from_user.first_name}! Your personal space for weather, notes, tasks, and focus.", reply_markup=keyboard)
+    rows = [[InlineKeyboardButton(text=get_msg(user_lang, "open_app_btn"), web_app=WebAppInfo(url=WEBAPP_URL))]]
+    if ANDROID_APK_URL.startswith(("https://", "http://")):
+        rows.append([InlineKeyboardButton(text=get_msg(user_lang, "android_apk_btn"), url=ANDROID_APK_URL)])
+    keyboard = InlineKeyboardMarkup(inline_keyboard=rows)
+    first_name = html.escape(message.from_user.first_name) if message.from_user and message.from_user.first_name else None
+    await message.answer(
+        format_welcome(user_lang, first_name),
+        reply_markup=keyboard,
+        parse_mode=ParseMode.HTML,
+    )
 
 
 @router.callback_query(F.data.startswith("mobile_auth_approve:") | F.data.startswith("mobile_auth_deny:"))
 async def handle_mobile_auth_callback(callback: CallbackQuery):
+    user_lang = callback.from_user.language_code if callback.from_user else None
     data = callback.data or ""
     approved = data.startswith("mobile_auth_approve:")
     nonce = data.split(":", 1)[1] if ":" in data else ""
     if not nonce or callback.from_user is None:
-        await callback.answer("Invalid request", show_alert=True)
+        await callback.answer(get_msg(user_lang, "auth_invalid_request"), show_alert=True)
         return
     try:
         status_code, _ = await _post_mobile_auth_decision(nonce, approved, callback.from_user)
     except Exception:
-        await callback.answer("Server is temporarily unavailable. Try again.", show_alert=True)
+        await callback.answer(get_msg(user_lang, "auth_server_error"), show_alert=True)
         return
 
     if status_code == 200:
         if approved:
-            await callback.message.edit_text("✅ Login confirmed! Return to the Personal Hub app on your phone.")
+            await callback.message.edit_text(get_msg(user_lang, "auth_confirmed"))
         else:
-            await callback.message.edit_text("❌ Login cancelled.")
+            await callback.message.edit_text(get_msg(user_lang, "auth_cancelled"))
         await callback.answer()
     elif status_code in (404, 410):
-        await callback.message.edit_text("This login request has expired. Please start again in Personal Hub.")
+        await callback.message.edit_text(get_msg(user_lang, "auth_expired"))
         await callback.answer()
     elif status_code == 409:
-        await callback.message.edit_text("This login request has already been processed.")
+        await callback.message.edit_text(get_msg(user_lang, "auth_already_processed"))
         await callback.answer()
     else:
-        await callback.answer("Could not process login request.", show_alert=True)
+        await callback.answer(get_msg(user_lang, "auth_failed"), show_alert=True)
 
 
 @router.message(Command("help"))
 async def help_command(message: Message):
-    await message.answer("Open your Personal Hub with /start. Use the Mini App to manage your notes, tasks, weather, and focus sessions.")
+    user_lang = message.from_user.language_code if message.from_user else None
+    await message.answer(get_msg(user_lang, "help"))
 
 
 async def main():

@@ -5,6 +5,6 @@ RUN groupadd --system --gid 10001 app \
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir --require-hashes -r requirements.txt
-COPY --chown=10001:10001 main.py config.py ./
+COPY --chown=10001:10001 main.py config.py messages.py ./
 USER 10001:10001
 CMD ["python","main.py"]
