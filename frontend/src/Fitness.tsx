@@ -22,10 +22,17 @@ export function useLocalDay(){
   return day;
 }
 
+function LoadingSkeleton({lines=2,tall=false}:{lines?:number;tall?:boolean}){
+  const {t}=useI18n();
+  return <div className={`skeleton-block ${tall?'is-tall':''}`} role="status" aria-busy="true" aria-label={t('Загрузка…')}>
+    {Array.from({length:lines},(_,i)=><span key={i} className="skeleton-line"/>)}
+  </div>;
+}
+
 function Retry({retry}:{retry:()=>void}){
   const {t}=useI18n();
   return <div className="hub-row" role="alert"><span>{t('Не удалось загрузить данные')}</span>
-    <button className="secondary-button" onClick={retry}>{t('Повторить')}</button></div>;
+    <button type="button" className="secondary-button" onClick={retry}>{t('Повторить')}</button></div>;
 }
 
 export function TodayStreak({day}:{day:string}){
@@ -56,10 +63,10 @@ export function TodayFood({day,profile,profileError,onOpen}:{
   const data=food.data&&profile?foodWidget(food.data,profile):null;
   if(!data)return <section className="hub-panel">{food.isError||profileError?
     <Retry retry={()=>{void client.invalidateQueries({queryKey:['me']});void client.invalidateQueries({queryKey:['nutrition']})}}/>:
-    <small>{t('Загрузка…')}</small>}</section>;
+    <LoadingSkeleton lines={3} tall/>}</section>;
   const ratio=Math.min(1,data.calories/data.goal);
   const balance=Math.round(data.goal-data.calories);
-  return <button className="hub-panel day-food" onClick={onOpen}>
+  return <button type="button" className="hub-panel day-food" onClick={onOpen}>
     <div className="hub-row"><b><Flame size={18}/>{t('Питание')}</b><ChevronRight size={18}/></div>
     <div className="day-energy">
       <svg width="96" height="96" viewBox="0 0 100 100" aria-hidden="true">
@@ -106,7 +113,7 @@ export function Body({day,profile=false}:{day:string;profile?:boolean}){
       <div><b><Scale size={18}/>{t('Вес тела')}</b>
         <small>{weights.isLoading?t('Загрузка…'):last?(current?t('Сегодня'):formatDate(new Date(last.day+'T12:00:00'),{day:'numeric',month:'long'})):weights.isSuccess?t('Нет замеров'):''}</small>
       </div>
-      {draft===null&&weights.isSuccess&&<button className="secondary-button" onClick={()=>{save.reset();setDraft(current?String(last.grams/1000):'')}}>
+      {draft===null&&weights.isSuccess&&<button type="button" className="secondary-button" onClick={()=>{save.reset();setDraft(current?String(last.grams/1000):'')}}>
         {value||t('Записать')}{current?<Pencil size={15}/>:<Plus size={18}/>}</button>}
     </div>
     {weights.isError&&<Retry retry={()=>void weights.refetch()}/>}
@@ -182,7 +189,7 @@ export function Progress({day}:{day:string}){
     <div className="hub-row period"><b>{t('Последние {n} дней',{n:period})}</b><small>{short(start)} – {short(day)}</small></div>
     <section className="hub-panel">
       <div className="hub-row"><b>{t('Тренировки')}</b>{training.data&&<span>{sessions.length} · {num(Math.round(sessions.reduce((sum,s)=>sum+(s.seconds??0),0)/60))} {t('мин')}</span>}</div>
-      {training.isError?<Retry retry={()=>void training.refetch()}/>:training.isLoading?<p>{t('Загрузка…')}</p>:
+      {training.isError?<Retry retry={()=>void training.refetch()}/>:training.isLoading?<LoadingSkeleton lines={2}/>:
         !sessions.length?<p>{t('Нет завершённых тренировок за этот период')}</p>:
         <div className="training-bars" style={{gridTemplateColumns:`repeat(${buckets.length},minmax(0,1fr))`}}>{buckets.map(b=><div key={b.key}>
           <b>{b.count}</b><i style={{height:Math.max(3,68*b.count/Math.max(1,...buckets.map(item=>item.count)))}}/><small>{b.label}</small>
@@ -190,7 +197,7 @@ export function Progress({day}:{day:string}){
     </section>
     <section className="hub-panel">
       <div className="hub-row"><b><Droplets size={18}/>{t('Вода')}</b>{water.data&&<span>{waterLogged.length?`${(waterAvg/1000).toFixed(1)} ${t('л/день')}`:`${(waterTarget/1000).toFixed(1)} ${t('л')}`}</span>}</div>
-      {water.isError?<Retry retry={()=>void water.refetch()}/>:water.isLoading?<p>{t('Загрузка…')}</p>:
+      {water.isError?<Retry retry={()=>void water.refetch()}/>:water.isLoading?<LoadingSkeleton lines={2}/>:
         !waterLogged.length?<p>{t('Нет записей воды за этот период')}</p>:
         <>
           <div className="water-plot" style={{gridTemplateColumns:`repeat(${waterDays.length},minmax(0,1fr))`}} aria-label={t('График воды')}>
@@ -201,11 +208,12 @@ export function Progress({day}:{day:string}){
     </section>
     <section className="hub-panel">
       <div className="hub-row"><b><Flame size={18}/>{t('Питание')}</b>{nutrition.data&&<span>{calLogged.length?`${num(Math.round(kcalAvg))} ${t('ккал/день')}`:`${num(calorieTarget)} ${t('ккал')}`}</span>}</div>
-      {nutrition.isError?<Retry retry={()=>void nutrition.refetch()}/>:nutrition.isLoading?<p>{t('Загрузка…')}</p>:
+      {nutrition.isError?<Retry retry={()=>void nutrition.refetch()}/>:nutrition.isLoading?<LoadingSkeleton lines={2}/>:
         !calLogged.length?<p>{t('Нет записей питания за этот период')}</p>:
         <>
           <div className="water-plot calorie-plot" style={{gridTemplateColumns:`repeat(${calDays.length},minmax(0,1fr))`}} aria-label={t('График калорий')}>
-            {calDays.map(item=><i key={item.day} title={`${short(item.day)}: ${num(item.calories)} ${t('ккал')}`} style={{height:Math.max(2,64*item.calories/calPeak),opacity:item.calories?1:0.2}}/>)}
+            <span className="calorie-target-line" aria-hidden="true" style={{bottom:`${Math.round(80*calorieTarget/calPeak)}px`}}/>
+            {calDays.map(item=><i key={item.day} title={`${short(item.day)}: ${num(item.calories)} ${t('ккал')}`} style={{height:Math.max(2,80*item.calories/calPeak),opacity:item.calories?1:0.2}}/>)}
           </div>
           <div className="progress-macros-row">
             <span>{t('Б')} <b>{avgP===null?t('н/д'):`${macroPrefix}${num(avgP)} ${t('г')}`}</b></span>
@@ -218,7 +226,7 @@ export function Progress({day}:{day:string}){
     </section>
     <section className="hub-panel">
       <div className="hub-row"><b>{t('Вес тела')}</b>{points.length>1&&<span>{delta>0?'+':''}{num(delta)} {t('кг')}</span>}</div>
-      {weights.isError?<Retry retry={()=>void weights.refetch()}/>:weights.isLoading?<p>{t('Загрузка…')}</p>:
+      {weights.isError?<Retry retry={()=>void weights.refetch()}/>:weights.isLoading?<LoadingSkeleton lines={2}/>:
         points.length<2?<p>{points.length?num(values[0]/1000)+' '+t('кг')+' · ':''}{t('Для графика нужны два замера за период')}</p>:
         <>
           <svg className="weight-plot" viewBox="0 0 300 84" role="img" aria-label={points.map(w=>short(w.day)+' '+num(w.grams/1000)).join(', ')}>

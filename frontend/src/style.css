@@ -1,4 +1,4 @@
-@import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600&display=swap');
 
 :root {
   color-scheme: light dark;
@@ -204,7 +204,7 @@ header {
   font-size: 12px;
 }
 .error {
-  padding: 9px 11px;
+  padding: 8px 12px;
   border-radius: 8px;
   background: color-mix(in srgb, var(--danger) 12%, var(--surface));
   color: var(--danger);
@@ -215,7 +215,7 @@ header {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 7px;
+  gap: 8px;
   padding: 16px;
   color: var(--muted);
   font-size: 12px;
@@ -756,8 +756,11 @@ body:has(.delete-note[open]) { overflow:hidden }
 @media (prefers-reduced-motion: reduce) {
   .custom-select-menu,
   .tab-stage-left,
-  .tab-stage-right { animation: none; }
+  .tab-stage-right,
+  .skeleton-line { animation: none; }
   .custom-select-chevron,
+  .toggle-thumb,
+  button,
   nav button svg { transition: none; }
 }
 

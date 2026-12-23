@@ -56,7 +56,7 @@
 .pilot-card-head h2 {
   margin: 0;
   font-size: 15px;
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .pilot-status-list {
@@ -147,7 +147,7 @@
 
 .pilot-clock-time {
   font-size: 46px;
-  font-weight: 800;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
   line-height: 1.05;
 }

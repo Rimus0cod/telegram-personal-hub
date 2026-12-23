@@ -25,7 +25,7 @@ import {
   loadActiveWorkoutSnapshot,
   saveActiveWorkoutSnapshot,
 } from './workout/gym/offlineWorkoutSnapshot';
-import { Plus, Search, Trash2, RefreshCw, Pencil, X, Check, Copy, BookOpen, ArrowLeft, CalendarDays, UserRound, Home, Utensils, Dumbbell, Play, Download, LogOut, ChartNoAxesCombined, ChevronRight, Target, ListTodo, Sparkles, Bell } from 'lucide-react';
+import { Plus, Search, Trash2, RefreshCw, Pencil, X, Check, Copy, BookOpen, ArrowLeft, CalendarDays, UserRound, Home, Utensils, Dumbbell, Play, Download, LogOut, ChartNoAxesCombined, ChevronRight, Target, ListTodo, Mic, Bell } from 'lucide-react';
 import { TodayFood, TodayStreak, Body, Progress, useLocalDay } from './Fitness';
 import { localDay } from './native/homeWidgets';
 import {
@@ -272,14 +272,14 @@ export default function App(){
  if(isNativeAndroid()&&!initData&&mobileAuth.hydrated&&!mobileAuth.session){return <Deferred><AndroidLoginScreen/></Deferred>}
  return <main className={inWorkoutFullscreen?'workout-main-fullscreen':undefined} {...tabSwipe}>
  {!inWorkoutFullscreen&&<header>
-   {(tab==='tasks'||tab==='notes')&&<button className="icon" onClick={back} aria-label={t('Назад')}><ArrowLeft/></button>}
+   {(tab==='tasks'||tab==='notes')&&<button type="button" className="icon" onClick={back} aria-label={t('Назад')}><ArrowLeft/></button>}
    <h1>{t(TAB_TITLES[tab])}</h1>
    {tab==='home'&&<span className="hub-date">{formatDate(new Date(day+'T12:00:00'),{weekday:'short',day:'numeric',month:'long'})}</span>}
  </header>}
  <div ref={stageRef} className={swipeAnim?`tab-stage tab-stage-${swipeAnim.dir}`:'tab-stage'} onAnimationEnd={e=>{if(e.target===e.currentTarget)setSwipeAnim(null)}}>
  {!authToken&&<section className="card warning">{t('Откройте приложение через Telegram-бота, чтобы войти и сохранять свои данные. В обычном браузере Telegram не передаёт данные безопасного входа.')}</section>}
  {authExpired&&<section className="card warning" role="alert">{t('Сессия Telegram истекла. Откройте приложение заново через бота.')}</section>}
- {notice&&<button className="notice" onClick={()=>setNotice('')}>{notice} <span>×</span></button>}
+ {notice&&<button type="button" role="status" aria-live="polite" className="notice" onClick={()=>setNotice('')}>{notice} <span>×</span></button>}
  {nativeOwner&&import.meta.env.VITE_PREVIEW!=='true'&&<AppUpdates key={'updates-'+nativeOwner} screen={tab}
    blocked={!!resolvedActiveWorkout||activeWorkout.isLoading||activeWorkout.isError||inWorkoutFullscreen}/>}
  {tab==='profile'&&authToken&&<>
@@ -287,9 +287,9 @@ export default function App(){
    <Body day={day} profile/>
    {nativeOwner&&<HealthSteps key={nativeOwner} owner={nativeOwner} day={day} profile/>}
    <section className="hub-panel hub-tools">
-     <button className="hub-link" onClick={()=>{go('nutrition');setOpenGoals(true)}}><Target/>{t('Цели и БЖУ')}<ChevronRight/></button>
-     <button className="hub-link" onClick={()=>go('tasks')}><ListTodo/>{t('План')}<ChevronRight/></button>
-     <button className="hub-link" onClick={()=>go('notes')}><BookOpen/>{t('Дневник')}<ChevronRight/></button>
+     <button type="button" className="hub-link" onClick={()=>{go('nutrition');setOpenGoals(true)}}><Target/>{t('Цели и БЖУ')}<ChevronRight/></button>
+     <button type="button" className="hub-link" onClick={()=>go('tasks')}><ListTodo/>{t('План')}<ChevronRight/></button>
+     <button type="button" className="hub-link" onClick={()=>go('notes')}><BookOpen/>{t('Дневник')}<ChevronRight/></button>
    </section>
    <section className="hub-panel settings">
      <b>{t('Язык')}</b>
@@ -329,7 +329,7 @@ export default function App(){
          onClick={() => setVoiceAiEnabled(!voiceAiEnabled)}
        >
          <span className={`setting-toggle-icon ${voiceAiEnabled ? 'on' : ''}`} aria-hidden="true">
-           <Sparkles size={17} />
+           <Mic size={17} />
          </span>
          <span className="setting-toggle-copy">
            <b>{t('ИИ-распознавание голоса')}</b>
@@ -457,11 +457,11 @@ export default function App(){
  {tab==='workout'&&<Deferred><WorkoutHome widgetLink={widgetLink} initData={authToken} activeSession={resolvedActiveWorkout} activeSessionLoading={activeWorkout.isLoading} activeSessionError={offlineActiveWorkout?null:activeWorkout.error} onFullscreenChange={setWorkoutFullscreen}/></Deferred>}
  {tab==='nutrition'&&<Deferred><Nutrition openGoals={openGoals} widgetLink={widgetLink} request={request} initData={authToken} setNotice={setNotice}/></Deferred>}
  </div>
- {viewingNote&&<div className="note-reader-backdrop" onClick={()=>setViewingNote(null)}><section className="note-reader" role="dialog" aria-modal="true" aria-labelledby="reader-title" onClick={e=>e.stopPropagation()}><div className="reader-toolbar"><button className="reader-back" onClick={()=>setViewingNote(null)}><ArrowLeft size={17}/>{t('К заметкам')}</button><button className="icon" onClick={()=>setViewingNote(null)} aria-label={t('Закрыть')}><X size={19}/></button></div><div className="reader-meta"><span><BookOpen size={15}/> {t('Заметка')}</span><span><CalendarDays size={14}/>{formatDate(new Date(viewingNote.updated_at),{day:'numeric',month:'long',year:'numeric'})}</span></div><h2 id="reader-title" className="reader-title">{viewingNote.title}</h2><div className="reader-content">{viewingNote.content?<Deferred><NoteMarkdown content={viewingNote.content} reader/></Deferred>:<span className="reader-empty">{t('В этой заметке пока нет текста.')}</span>}</div><div className="reader-actions"><button className="reader-copy" onClick={()=>copyNote(viewingNote)}><Copy size={16}/>{t('Копировать')}</button><button onClick={()=>{editEntry(viewingNote)}}><Pencil size={16}/>{t('Редактировать')}</button><button className="reader-delete" onClick={()=>setDeleteEntry(viewingNote)}><Trash2 size={16}/>{t('Удалить')}</button></div></section></div>}
+ {viewingNote&&<div className="note-reader-backdrop" onClick={()=>setViewingNote(null)}><section className="note-reader" role="dialog" aria-modal="true" aria-labelledby="reader-title" onClick={e=>e.stopPropagation()}><div className="reader-toolbar"><button type="button" className="reader-back" onClick={()=>setViewingNote(null)}><ArrowLeft size={17}/>{t('К заметкам')}</button><button type="button" className="icon" onClick={()=>setViewingNote(null)} aria-label={t('Закрыть')}><X size={19}/></button></div><div className="reader-meta"><span><BookOpen size={15}/> {t('Заметка')}</span><span><CalendarDays size={14}/>{formatDate(new Date(viewingNote.updated_at),{day:'numeric',month:'long',year:'numeric'})}</span></div><h2 id="reader-title" className="reader-title">{viewingNote.title}</h2><div className="reader-content">{viewingNote.content?<Deferred><NoteMarkdown content={viewingNote.content} reader/></Deferred>:<span className="reader-empty">{t('В этой заметке пока нет текста.')}</span>}</div><div className="reader-actions"><button type="button" className="reader-copy" onClick={()=>copyNote(viewingNote)}><Copy size={16}/>{t('Копировать')}</button><button type="button" onClick={()=>{editEntry(viewingNote)}}><Pencil size={16}/>{t('Редактировать')}</button><button type="button" className="reader-delete" onClick={()=>setDeleteEntry(viewingNote)}><Trash2 size={16}/>{t('Удалить')}</button></div></section></div>}
  {deleteEntry&&<DeleteNoteDialog entry={deleteEntry} close={()=>setDeleteEntry(null)}
    confirm={()=>{remove.mutate(deleteEntry);setDeleteEntry(null)}}/>}
  {!inWorkoutFullscreen&&<nav>{([['home',Home],['workout',Dumbbell],['nutrition',Utensils],['progress',ChartNoAxesCombined],['profile',UserRound]] as const).map(([value,Icon])=>{
    const current=tab==='tasks'||tab==='notes'?'profile':tab;
-   return <button className={current===value?'active':''} aria-current={current===value?'page':undefined} onClick={()=>go(value)} key={value}><Icon size={20}/><span>{t(TAB_TITLES[value])}</span></button>
+   return <button type="button" className={current===value?'active':''} aria-current={current===value?'page':undefined} onClick={()=>go(value)} key={value}><Icon size={20}/><span>{t(TAB_TITLES[value])}</span></button>
  })}</nav>}</main>
 }

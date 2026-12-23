@@ -78,11 +78,16 @@ header:has(> .icon) {justify-content:flex-start}
 .period {margin-top:12px}
 .water-plot {display:grid;align-items:end;gap:2px;height:68px;margin-top:12px}
 .water-plot i {display:block;width:100%;border-radius:4px;background:var(--accent)}
+.calorie-plot {position:relative;height:84px}
 .calorie-plot i {background:var(--accent-strong)}
+.calorie-target-line {
+  position:absolute;inset-inline:0;pointer-events:none;
+  border-top:1px dashed color-mix(in srgb,var(--text) 28%,transparent);
+}
 .progress-macros-row {display:flex;justify-content:space-between;gap:8px;margin-top:10px;color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}
 .progress-macros-row b {color:var(--text);font-weight:500}
 .streak-pill {
-  display:flex;align-items:center;gap:8px;margin-top:12px;padding:9px 12px;
+  display:flex;align-items:center;gap:8px;margin-top:12px;padding:8px 12px;
   border:1px solid var(--border);border-radius:var(--radius-sm);
   background:var(--surface);color:var(--muted);font-size:13px;font-weight:500;
 }
@@ -129,7 +134,7 @@ nav button {min-height:48px;font-size:clamp(10px,2.8vw,12px);gap:4px}
 @media(max-width:355px){
   .hub-panel {padding:12px}
   .hub-tools {padding-block:0}
-  .day-macros {gap:7px}
+  .day-macros {gap:8px}
   .day-macros b {font-size:13px}
   .time-content {padding-inline:12px}
   nav {padding-inline:3px}
@@ -153,7 +158,7 @@ nav button {min-height:48px;font-size:clamp(10px,2.8vw,12px);gap:4px}
 .daily-activity progress::-webkit-progress-bar {background:var(--border)}
 .daily-activity progress::-webkit-progress-value {background:var(--accent-strong);border-radius:6px}
 .daily-activity progress::-moz-progress-bar {background:var(--accent-strong)}
-.drink-actions {display:grid;grid-template-columns:1fr 1fr 44px 44px;gap:5px;margin-top:12px}
+.drink-actions {display:grid;grid-template-columns:1fr 1fr 44px 44px;gap:8px;margin-top:12px}
 .daily-activity .icon,.daily-activity .secondary-button {min-height:44px;min-width:0;padding:4px;font-size:14px}
 .daily-activity .icon {width:44px}
 .daily-activity .icon:disabled {opacity:.35}
@@ -164,3 +169,13 @@ nav button {min-height:48px;font-size:clamp(10px,2.8vw,12px);gap:4px}
 .daily-activity form input {width:45%;font-size:16px}
 .daily-activity form .hub-row {margin-top:10px}
 .daily-activity form button {flex:1}
+
+.skeleton-block {display:grid;gap:8px;margin-top:12px}
+.skeleton-block.is-tall {min-height:144px;align-content:center;margin-top:0}
+.skeleton-line {
+  display:block;height:14px;border-radius:var(--radius-xs);
+  background:var(--surface-2);opacity:0.7;
+  animation:skeleton-fade 1.4s ease-in-out infinite alternate;
+}
+.skeleton-line:last-child {width:65%}
+@keyframes skeleton-fade {from{opacity:0.45}to{opacity:0.85}}

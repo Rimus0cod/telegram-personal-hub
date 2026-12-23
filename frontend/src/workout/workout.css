@@ -188,7 +188,7 @@
   border-color: transparent;
   background: var(--accent-soft);
   color: var(--accent-strong);
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .workout-list {
@@ -316,7 +316,7 @@
 
 .workout-set-num {
   font-size: 12px;
-  font-weight: 700;
+  font-weight: 600;
   color: var(--muted);
 }
 
