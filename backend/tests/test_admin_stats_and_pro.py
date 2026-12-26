@@ -192,3 +192,30 @@ def test_pro_enforcement_gates_photo_and_exposes_me_fields(api, monkeypatch):
         headers={"Content-Type": "image/jpeg"},
     )
     assert r_pro.status_code == 200
+
+
+def test_stars_activate_pro_is_idempotent_for_duplicate_payment_id(api, monkeypatch):
+    monkeypatch.setattr(config, "BOT_TOKEN", "test-bot-token")
+    payment_id = "stars_idem_charge_999"
+    payload = {
+        "telegram_user": {"id": api.user2.telegram_id, "first_name": "Two"},
+        "days": 30,
+        "payment_id": payment_id,
+    }
+    raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+
+    r1 = api.client.post("/api/v1/bot/billing/activate-pro", content=raw, headers=_signed_headers(raw))
+    assert r1.status_code == 200
+    first_until = r1.json()["pro_until"]
+
+    # Duplicate retry with the same payment_id must not double-extend pro_until.
+    r2 = api.client.post("/api/v1/bot/billing/activate-pro", content=raw, headers=_signed_headers(raw))
+    assert r2.status_code == 200
+    assert r2.json()["pro_until"] == first_until
+
+    # A different payment_id does extend pro_until.
+    payload["payment_id"] = "stars_idem_charge_1000"
+    raw2 = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    r3 = api.client.post("/api/v1/bot/billing/activate-pro", content=raw2, headers=_signed_headers(raw2))
+    assert r3.status_code == 200
+    assert datetime.fromisoformat(r3.json()["pro_until"]) > datetime.fromisoformat(first_until)

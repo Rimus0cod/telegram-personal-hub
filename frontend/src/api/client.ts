@@ -1,9 +1,10 @@
-import { getTelegramInitData } from './telegram';
+import { getTelegramInitData, getTelegramUser } from './telegram';
 import { getMobileAccessToken, refreshMobileSession } from './mobileAuth';
 import {
   exchangeTmaSession,
   getTmaAccessToken,
   hasTmaRefreshToken,
+  hydrateTmaSession,
   refreshTmaSession,
 } from './tmaSession';
 
@@ -200,6 +201,9 @@ async function requestInternal<T = any>(
       : undefined;
 
   const initData = getTelegramInitData();
+  if (initData && !getTmaAccessToken()) {
+    hydrateTmaSession(getTelegramUser()?.id);
+  }
   const tmaAccessToken = initData ? getTmaAccessToken() : '';
   const mobileAccessToken = initData ? '' : getMobileAccessToken();
   const authHeader = tmaAccessToken

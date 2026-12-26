@@ -115,20 +115,20 @@ def current_user(
         if not raw_token:
             raise HTTPException(401, "Invalid Bearer token")
         now = datetime.now(timezone.utc)
-        session = (
-            db.query(UserSession)
+        row = (
+            db.query(UserSession, User)
+            .join(User, User.id == UserSession.user_id)
             .filter(UserSession.access_token_hash == hash_token(raw_token))
             .first()
         )
+        if row is None:
+            raise HTTPException(401, "Invalid or expired session")
+        session, user = row
         if (
-            session is None
-            or session.revoked_at is not None
+            session.revoked_at is not None
             or _as_utc(session.access_expires_at) <= now
         ):
             raise HTTPException(401, "Invalid or expired session")
-        user = db.query(User).filter(User.id == session.user_id).first()
-        if user is None:
-            raise HTTPException(401, "User not found")
         return user
 
     raise HTTPException(401, "Telegram initData required")

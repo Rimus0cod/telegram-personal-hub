@@ -431,22 +431,28 @@ def search_catalog(
             best[("community", community.id)] = (BARCODE_SCORE, 0)
 
     candidate_limit = max(200, limit * 10)
-    for variant, _variant_language in variants:
-        prefix = f"{variant}%"
-        predicates = [FoodSearchTerm.normalized == variant,
-                      FoodSearchTerm.normalized.like(prefix)]
-        if len(variant) >= MIN_PARTIAL_LENGTH:
-            predicates.append(FoodSearchTerm.normalized.like(f"%{variant}%"))
-        rows = (
-            session.query(
-                FoodSearchTerm.food_id, FoodSearchTerm.term_type,
-                FoodSearchTerm.language, FoodSearchTerm.normalized,
-            )
-            .filter(or_(*predicates))
-            .limit(candidate_limit)
-            .all()
+    variant_strings = [variant for variant, _ in variants]
+
+    # Phase 1: single batched exact/prefix query per table across all variants.
+    p1_term_preds = [
+        pred
+        for variant in variant_strings
+        for pred in (
+            FoodSearchTerm.normalized == variant,
+            FoodSearchTerm.normalized.like(f"{variant}%"),
         )
-        for food_id, term_type, term_language, normalized in rows:
+    ]
+    rows = (
+        session.query(
+            FoodSearchTerm.food_id, FoodSearchTerm.term_type,
+            FoodSearchTerm.language, FoodSearchTerm.normalized,
+        )
+        .filter(or_(*p1_term_preds))
+        .limit(candidate_limit * len(variant_strings))
+        .all()
+    )
+    for food_id, term_type, term_language, normalized in rows:
+        for variant in variant_strings:
             scored = score_term(
                 term_type, normalized, variant, term_language, language
             )
@@ -456,22 +462,25 @@ def search_catalog(
             if key not in best or scored[0] > best[key][0]:
                 best[key] = scored
 
-        # Community foods use the precomputed normalized_name column.
-        community_predicates = [CommunityFood.normalized_name == variant,
-                                CommunityFood.normalized_name.like(prefix)]
-        if len(variant) >= MIN_PARTIAL_LENGTH:
-            community_predicates.append(
-                CommunityFood.normalized_name.like(f"%{variant}%")
-            )
-        community_rows = (
-            session.query(CommunityFood.id, CommunityFood.normalized_name)
-            .filter(or_(*community_predicates))
-            .limit(candidate_limit)
-            .all()
+    p1_comm_preds = [
+        pred
+        for variant in variant_strings
+        for pred in (
+            CommunityFood.normalized_name == variant,
+            CommunityFood.normalized_name.like(f"{variant}%"),
         )
-        for community_id, normalized_name in community_rows:
+    ]
+    community_rows = (
+        session.query(CommunityFood.id, CommunityFood.normalized_name)
+        .filter(or_(*p1_comm_preds))
+        .limit(candidate_limit * len(variant_strings))
+        .all()
+    )
+    for community_id, normalized_name in community_rows:
+        norm = normalized_name or ""
+        for variant in variant_strings:
             scored = score_term(
-                "canonical", normalized_name or "", variant, "und", language
+                "canonical", norm, variant, "und", language
             )
             if scored is None:
                 continue
@@ -479,79 +488,172 @@ def search_catalog(
             if key not in best or scored[0] > best[key][0]:
                 best[key] = scored
 
+    # Every exact/prefix score (>= 33) strictly exceeds every partial/token
+    # score (<= 30). Skip full-table partial/token scans when Phase 1 already
+    # produced at least ``limit`` active hits.
+    need_phase2 = True
+    if len(best) >= limit:
+        curated_p1 = [key[1] for key in best if key[0] == "curated"]
+        active_count = sum(1 for key in best if key[0] == "community")
+        if curated_p1 and active_count < limit:
+            active_count += (
+                session.query(CatalogItem.id)
+                .filter(CatalogItem.id.in_(curated_p1), CatalogItem.is_active.is_(True))
+                .count()
+            )
+        if active_count >= limit:
+            need_phase2 = False
+
+    if need_phase2:
+        partial_variants = [v for v in variant_strings if len(v) >= MIN_PARTIAL_LENGTH]
+        if partial_variants:
+            p2_term_preds = [
+                FoodSearchTerm.normalized.like(f"%{v}%") for v in partial_variants
+            ]
+            rows = (
+                session.query(
+                    FoodSearchTerm.food_id, FoodSearchTerm.term_type,
+                    FoodSearchTerm.language, FoodSearchTerm.normalized,
+                )
+                .filter(or_(*p2_term_preds))
+                .limit(candidate_limit * len(partial_variants))
+                .all()
+            )
+            for food_id, term_type, term_language, normalized in rows:
+                for variant in partial_variants:
+                    scored = score_term(
+                        term_type, normalized, variant, term_language, language
+                    )
+                    if scored is None:
+                        continue
+                    key = ("curated", food_id)
+                    if key not in best or scored[0] > best[key][0]:
+                        best[key] = scored
+
+            p2_comm_preds = [
+                CommunityFood.normalized_name.like(f"%{v}%") for v in partial_variants
+            ]
+            community_rows = (
+                session.query(CommunityFood.id, CommunityFood.normalized_name)
+                .filter(or_(*p2_comm_preds))
+                .limit(candidate_limit * len(partial_variants))
+                .all()
+            )
+            for community_id, normalized_name in community_rows:
+                norm = normalized_name or ""
+                for variant in partial_variants:
+                    scored = score_term(
+                        "canonical", norm, variant, "und", language
+                    )
+                    if scored is None:
+                        continue
+                    key = ("community", community_id)
+                    if key not in best or scored[0] > best[key][0]:
+                        best[key] = scored
+
         # Forgiving token-based search: word-order independent multi-word queries
         # ("грудка куриная" -> "Куриная грудка") and inflected single words
         # ("творога" -> "Творог", "помидоры" -> "Помидор").
-        raw_tokens = [tok for tok in variant.split() if len(tok) >= 2]
-        stems = [_stem_token(tok) for tok in raw_tokens]
-        run_token_query = len(stems) >= 2 or (
-            len(stems) == 1 and len(stems[0]) >= 3 and stems[0] != variant
-        )
-        if run_token_query:
+        stem_groups: list[list[str]] = []
+        seen_stems: set[tuple[str, ...]] = set()
+        for variant in variant_strings:
+            raw_tokens = [tok for tok in variant.split() if len(tok) >= 2]
+            stems = [_stem_token(tok) for tok in raw_tokens]
+            if len(stems) >= 2 or (
+                len(stems) == 1 and len(stems[0]) >= 3 and stems[0] != variant
+            ):
+                key_stems = tuple(stems)
+                if key_stems not in seen_stems:
+                    seen_stems.add(key_stems)
+                    stem_groups.append(stems)
+
+        if stem_groups:
             token_rows = (
                 session.query(
                     FoodSearchTerm.food_id, FoodSearchTerm.term_type,
                     FoodSearchTerm.language, FoodSearchTerm.normalized,
                 )
-                .filter(and_(*(FoodSearchTerm.normalized.like(f"%{s}%") for s in stems)))
-                .limit(candidate_limit)
+                .filter(or_(*(
+                    and_(*(FoodSearchTerm.normalized.like(f"%{s}%") for s in stems))
+                    for stems in stem_groups
+                )))
+                .limit(candidate_limit * len(stem_groups))
                 .all()
             )
             for food_id, term_type, term_language, normalized in token_rows:
-                scored = _score_token_match(
-                    term_type, normalized, stems, term_language, language
-                )
-                if scored is None:
-                    continue
-                key = ("curated", food_id)
-                if key not in best or scored[0] > best[key][0]:
-                    best[key] = scored
+                for stems in stem_groups:
+                    scored = _score_token_match(
+                        term_type, normalized, stems, term_language, language
+                    )
+                    if scored is None:
+                        continue
+                    key = ("curated", food_id)
+                    if key not in best or scored[0] > best[key][0]:
+                        best[key] = scored
 
             community_token_rows = (
                 session.query(CommunityFood.id, CommunityFood.normalized_name)
-                .filter(and_(*(CommunityFood.normalized_name.like(f"%{s}%") for s in stems)))
-                .limit(candidate_limit)
+                .filter(or_(*(
+                    and_(*(CommunityFood.normalized_name.like(f"%{s}%") for s in stems))
+                    for stems in stem_groups
+                )))
+                .limit(candidate_limit * len(stem_groups))
                 .all()
             )
             for community_id, normalized_name in community_token_rows:
-                scored = _score_token_match(
-                    "canonical", normalized_name or "", stems, "und", language
-                )
-                if scored is None:
-                    continue
-                key = ("community", community_id)
-                if key not in best or scored[0] > best[key][0]:
-                    best[key] = scored
+                norm = normalized_name or ""
+                for stems in stem_groups:
+                    scored = _score_token_match(
+                        "canonical", norm, stems, "und", language
+                    )
+                    if scored is None:
+                        continue
+                    key = ("community", community_id)
+                    if key not in best or scored[0] > best[key][0]:
+                        best[key] = scored
 
     if not best:
         return []
 
-    curated_ids = [key[1] for key in best if key[0] == "curated"]
-    community_ids = [key[1] for key in best if key[0] == "community"]
-    curated = {}
-    if curated_ids:
-        curated = {
-            row.id: row
-            for row in session.query(CatalogItem)
-            .filter(CatalogItem.id.in_(curated_ids), CatalogItem.is_active.is_(True))
-            .all()
-        }
-    community = {}
-    if community_ids:
-        community = {
-            row.id: row
-            for row in session.query(CommunityFood)
-            .filter(CommunityFood.id.in_(community_ids))
-            .all()
-        }
-
+    # Sort before ORM hydration so we only load full selectin relationships for
+    # the top candidates needed to fill ``limit``.
+    ranked_keys = sorted(
+        best.items(),
+        key=lambda entry: (-entry[1][0], entry[1][1], entry[0][1]),
+    )
+    window_size = max(limit * 2, limit + 20)
+    curated: dict[int, CatalogItem] = {}
+    community: dict[int, CommunityFood] = {}
     hits: list[SearchHit] = []
-    for (kind, item_id), (score, term_length) in best.items():
-        item = curated.get(item_id) if kind == "curated" else community.get(item_id)
-        if item is None:
-            continue
-        hits.append(SearchHit(
-            kind=kind, item=item, score=score, term_length=term_length,
-        ))
-    hits.sort(key=lambda hit: (-hit.score, hit.term_length, hit.item.id))
+    offset = 0
+
+    while offset < len(ranked_keys) and len(hits) < limit:
+        batch = ranked_keys[offset : offset + window_size]
+        offset += window_size
+        curated_ids = [key[1] for key, _ in batch if key[0] == "curated" and key[1] not in curated]
+        community_ids = [key[1] for key, _ in batch if key[0] == "community" and key[1] not in community]
+        if curated_ids:
+            for row in (
+                session.query(CatalogItem)
+                .filter(CatalogItem.id.in_(curated_ids), CatalogItem.is_active.is_(True))
+                .all()
+            ):
+                curated[row.id] = row
+        if community_ids:
+            for row in (
+                session.query(CommunityFood)
+                .filter(CommunityFood.id.in_(community_ids))
+                .all()
+            ):
+                community[row.id] = row
+        for (kind, item_id), (score, term_length) in batch:
+            item = curated.get(item_id) if kind == "curated" else community.get(item_id)
+            if item is None:
+                continue
+            hits.append(SearchHit(
+                kind=kind, item=item, score=score, term_length=term_length,
+            ))
+            if len(hits) >= limit:
+                break
+
     return hits[:limit]

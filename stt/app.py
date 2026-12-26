@@ -1,5 +1,6 @@
 """Minimal internal speech-to-text service backed by faster-whisper (CPU int8)."""
 
+import asyncio
 from contextlib import asynccontextmanager
 import logging
 import os
@@ -10,6 +11,7 @@ from pathlib import Path
 
 import numpy as np
 from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.concurrency import run_in_threadpool
 from faster_whisper import WhisperModel
 
 logger = logging.getLogger(__name__)
@@ -24,6 +26,7 @@ PRELOAD_MODEL = os.getenv("WHISPER_PRELOAD", "1") != "0"
 
 _model_lock = threading.Lock()
 _model: WhisperModel | None = None
+_transcribe_semaphore = asyncio.Semaphore(2)
 
 
 def _get_model() -> WhisperModel:
@@ -142,20 +145,23 @@ async def transcribe(
             tmp.write(audio_buf)
             tmp_path = tmp.name
 
-        audio = _decode_audio_with_ffmpeg(tmp_path)
-        if audio.size == 0:
-            return {"text": "", "language": lang_hint or ""}
+        def _run_stt() -> dict[str, str]:
+            audio = _decode_audio_with_ffmpeg(tmp_path)
+            if audio.size == 0:
+                return {"text": "", "language": lang_hint or ""}
+            model = _get_model()
+            segments, info = model.transcribe(
+                audio,
+                language=lang_hint,
+                vad_filter=True,
+                beam_size=2,
+                condition_on_previous_text=False,
+            )
+            text = " ".join(seg.text.strip() for seg in segments if seg.text.strip()).strip()
+            return {"text": text, "language": info.language}
 
-        model = _get_model()
-        segments, info = model.transcribe(
-            audio,
-            language=lang_hint,
-            vad_filter=True,
-            beam_size=2,
-            condition_on_previous_text=False,
-        )
-        text = " ".join(seg.text.strip() for seg in segments if seg.text.strip()).strip()
-        return {"text": text, "language": info.language}
+        async with _transcribe_semaphore:
+            return await run_in_threadpool(_run_stt)
     except HTTPException:
         raise
     except Exception:  # pragma: no cover - runtime codec/model errors

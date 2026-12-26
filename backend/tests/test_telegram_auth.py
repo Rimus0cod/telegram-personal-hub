@@ -52,3 +52,12 @@ def test_missing_non_integer_or_boolean_id_is_rejected():
             validate_init_data(signed_data(user=payload), "test-token")
         assert error.value.status_code == 401
         assert "Invalid Telegram user" in error.value.detail
+
+
+def test_duplicate_query_keys_are_rejected():
+    signed = signed_data()
+    duplicated = signed + "&auth_date=" + str(int(time.time()))
+    with pytest.raises(HTTPException) as error:
+        validate_init_data(duplicated, "test-token")
+    assert error.value.status_code == 401
+    assert "Invalid Telegram initData" in error.value.detail

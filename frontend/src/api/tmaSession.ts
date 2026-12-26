@@ -220,15 +220,13 @@ export async function ensureTmaSession(
   if (hydrated && hydrated.expiresAt > Date.now() + EXPIRY_SKEW_MS) {
     return hydrated;
   }
-  const exchanged = await exchangeTmaSession(initData, telegramUserId);
-  if (exchanged) return exchanged;
-  if (hasTmaRefreshToken()) {
+  if (hydrated && hasTmaRefreshToken()) {
     const refreshedToken = await refreshTmaSession();
     if (refreshedToken && currentSession) {
       return currentSession;
     }
   }
-  return null;
+  return exchangeTmaSession(initData, telegramUserId);
 }
 
 export function setTmaSessionForTests(session: TmaSession | null): void {

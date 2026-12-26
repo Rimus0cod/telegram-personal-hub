@@ -388,3 +388,25 @@ def test_tma_session_rejects_missing_bearer_invalid_and_expired(auth_client, mon
         "/api/v1/auth/tma/session",
         headers={"Authorization": f"tma {expired_init}"},
     ).status_code == 401
+
+
+def test_tma_session_validates_init_data_once(auth_client, monkeypatch):
+    from app.services import telegram_auth
+
+    client, _ = auth_client
+    bot_token = "test-tma-token"
+    monkeypatch.setattr(app_config, "BOT_TOKEN", bot_token)
+    monkeypatch.setattr(telegram_auth, "BOT_TOKEN", bot_token)
+
+    calls = {"n": 0}
+    orig_validate = telegram_auth.validate_init_data
+
+    def counting_validate(init_data: str, bot_token_arg=None):
+        calls["n"] += 1
+        return orig_validate(init_data, bot_token_arg)
+
+    monkeypatch.setattr("app.dependencies.auth.validate_init_data", counting_validate)
+    init_data = _signed_tma_init_data(bot_token, {"id": 5009, "first_name": "Once"})
+    res = client.post("/api/v1/auth/tma/session", headers={"Authorization": f"tma {init_data}"})
+    assert res.status_code == 200
+    assert calls["n"] == 1

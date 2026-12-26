@@ -6,7 +6,7 @@ import {
   parseRetryAfterMs,
   request,
 } from './client';
-import { resetTmaSessionForTests, setTmaSessionForTests } from './tmaSession';
+import { ensureTmaSession, resetTmaSessionForTests, setTmaSessionForTests } from './tmaSession';
 
 function setTelegramInitData(initData: string | undefined) {
   if (initData === undefined) {
@@ -298,5 +298,88 @@ describe('request', () => {
     expect(
       (fetchMock.mock.calls[2][1]?.headers as Record<string, string>).Authorization,
     ).toBe('Bearer tma-access-new');
+  });
+
+  it('hydrates stored TMA session lazily on first request without a 401 round-trip', async () => {
+    const store = new Map<string, string>();
+    store.set(
+      'tma_session_v1',
+      JSON.stringify({
+        telegramUserId: 123,
+        accessToken: 'stored-access',
+        refreshToken: 'stored-refresh',
+        expiresAt: Date.now() + 30 * 60_000,
+      }),
+    );
+    (globalThis as Record<string, unknown>).window = {
+      Telegram: {
+        WebApp: {
+          initData: 'signed-init-data',
+          initDataUnsafe: { user: { id: 123 } },
+        },
+      },
+      localStorage: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => store.set(k, v),
+        removeItem: (k: string) => store.delete(k),
+      },
+    };
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) =>
+      new Response(JSON.stringify({ id: 1 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+    globalThis.fetch = fetchMock as typeof fetch;
+
+    const result = await request('/auth/me');
+    expect(result).toEqual({ id: 1 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect((fetchMock.mock.calls[0][1]?.headers as Record<string, string>).Authorization).toBe(
+      'Bearer stored-access',
+    );
+  });
+
+  it('ensureTmaSession refreshes an expiring stored session before exchanging initData', async () => {
+    const store = new Map<string, string>();
+    store.set(
+      'tma_session_v1',
+      JSON.stringify({
+        telegramUserId: 123,
+        accessToken: 'expiring-access',
+        refreshToken: 'expiring-refresh',
+        expiresAt: Date.now() + 60_000,
+      }),
+    );
+    (globalThis as Record<string, unknown>).window = {
+      Telegram: {
+        WebApp: {
+          initData: 'signed-init-data',
+          initDataUnsafe: { user: { id: 123 } },
+        },
+      },
+      localStorage: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => store.set(k, v),
+        removeItem: (k: string) => store.delete(k),
+      },
+    };
+    const fetchMock = vi.fn(async (url: string) => {
+      expect(url).toBe('/api/v1/auth/mobile/refresh');
+      return new Response(
+        JSON.stringify({
+          access_token: 'refreshed-access',
+          refresh_token: 'refreshed-refresh',
+          expires_in: 1800,
+          user: { id: 1, telegram_id: 123, first_name: 'Test' },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    });
+    globalThis.fetch = fetchMock as typeof fetch;
+
+    const session = await ensureTmaSession('signed-init-data', 123);
+    expect(session?.accessToken).toBe('refreshed-access');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

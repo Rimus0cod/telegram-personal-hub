@@ -10,11 +10,18 @@ from dataclasses import dataclass
 
 import httpx
 from fastapi import HTTPException
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session
 
 from app.core.config import STT_TIMEOUT_SECONDS, STT_URL
 from app.services.voice_gemini import FoodMention
-from app.models.models import CatalogItem, MealEntry, PersonalFood, User
+from app.models.models import (
+    CatalogItem,
+    FoodAlias,
+    FoodTranslation,
+    MealEntry,
+    PersonalFood,
+    User,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -254,27 +261,33 @@ def _index_key(token: str) -> str:
     return token[:3] if len(token) >= 3 else token
 
 
-def _choose_catalog_display(row: CatalogItem, lang: str) -> str:
+def _choose_catalog_display(
+    name: str,
+    name_ru: str | None,
+    name_uk: str | None,
+    translations: list[tuple[str, str | None, str | None, str | None]],
+    lang: str,
+) -> str:
     target = "uk" if lang.startswith("uk") else ("ru" if lang.startswith("ru") else "en")
     best_verified: str | None = None
     best_machine: str | None = None
-    for tr in row.translations or ():
-        if not tr.name or (tr.language or "").lower() != target:
+    for tr_name, tr_lang, review_status, translation_status in translations:
+        if not tr_name or (tr_lang or "").lower() != target:
             continue
-        if (tr.review_status or "").lower() == "approved" and (tr.translation_status or "").lower() != "machine":
-            best_verified = tr.name
+        if (review_status or "").lower() == "approved" and (translation_status or "").lower() != "machine":
+            best_verified = tr_name
             break
         if best_machine is None:
-            best_machine = tr.name
+            best_machine = tr_name
     if best_verified:
         return best_verified
-    if target == "uk" and row.name_uk:
-        return row.name_uk
-    if target == "ru" and row.name_ru:
-        return row.name_ru
+    if target == "uk" and name_uk:
+        return name_uk
+    if target == "ru" and name_ru:
+        return name_ru
     if best_machine:
         return best_machine
-    return row.name_ru or row.name_uk or row.name
+    return name_ru or name_uk or name
 
 
 def _normalize_word(word: str) -> str:
@@ -528,25 +541,61 @@ def _get_shared_catalog_cache(db: Session, lang: str) -> _CatalogCacheEntry:
             if cached is not None and cached.expires_at > now:
                 return cached
 
-        # Load all active catalog items with translations & aliases in 3 SQL queries
-        # (avoids N+1 lazy-loading across 30,000+ rows).
+        # Load scalar catalog columns plus translations & aliases in 3 flat SQL
+        # queries (no ORM object hydration, no unused selectin relationships,
+        # no deprecated noload()).
         t0 = time.perf_counter()
         catalog_rows = (
-            db.query(CatalogItem)
-            .options(
-                selectinload(CatalogItem.translations),
-                selectinload(CatalogItem.aliases),
+            db.query(
+                CatalogItem.id,
+                CatalogItem.name,
+                CatalogItem.name_ru,
+                CatalogItem.name_uk,
+                CatalogItem.name_original,
+                CatalogItem.kcal,
+                CatalogItem.protein,
+                CatalogItem.carbs,
+                CatalogItem.fat,
+                CatalogItem.serving_size,
             )
             .filter(CatalogItem.is_active.is_(True))
             .all()
         )
+        translations_by_food: dict[int, list[tuple[str, str | None, str | None, str | None]]] = {}
+        aliases_by_food: dict[int, list[str]] = {}
+        if catalog_rows:
+            for food_id, tr_name, tr_lang, review_status, translation_status in (
+                db.query(
+                    FoodTranslation.food_id,
+                    FoodTranslation.name,
+                    FoodTranslation.language,
+                    FoodTranslation.review_status,
+                    FoodTranslation.translation_status,
+                )
+                .join(CatalogItem, CatalogItem.id == FoodTranslation.food_id)
+                .filter(CatalogItem.is_active.is_(True))
+                .all()
+            ):
+                translations_by_food.setdefault(food_id, []).append(
+                    (tr_name, tr_lang, review_status, translation_status)
+                )
+            for food_id, alias in (
+                db.query(FoodAlias.food_id, FoodAlias.alias)
+                .join(CatalogItem, CatalogItem.id == FoodAlias.food_id)
+                .filter(CatalogItem.is_active.is_(True))
+                .all()
+            ):
+                if alias:
+                    aliases_by_food.setdefault(food_id, []).append(alias)
+
         candidates_list: list[_Candidate] = []
         temp_index: dict[str, set[int]] = {}
-        for row in catalog_rows:
-            display = _choose_catalog_display(row, lang_key)
-            texts = [display, row.name, row.name_ru or "", row.name_uk or "", row.name_original or ""]
-            texts.extend(t.name for t in (row.translations or ()) if t.name)
-            texts.extend(a.alias for a in (row.aliases or ()) if a.alias)
+        for food_id, name, name_ru, name_uk, name_orig, kcal, protein, carbs, fat, serving_size in catalog_rows:
+            tr_rows = translations_by_food.get(food_id, ())
+            display = _choose_catalog_display(name, name_ru, name_uk, tr_rows, lang_key)
+            texts = [display, name, name_ru or "", name_uk or "", name_orig or ""]
+            texts.extend(tr_name for tr_name, _, _, _ in tr_rows if tr_name)
+            texts.extend(aliases_by_food.get(food_id, ()))
             tokenized = _build_tokenized_texts(texts)
             if not tokenized:
                 continue
@@ -555,11 +604,11 @@ def _get_shared_catalog_cache(db: Session, lang: str) -> _CatalogCacheEntry:
                 _Candidate(
                     name=display,
                     tokenized_texts=tokenized,
-                    kcal=float(row.kcal or 0),
-                    protein=None if row.protein is None else float(row.protein),
-                    carbs=None if row.carbs is None else float(row.carbs),
-                    fat=None if row.fat is None else float(row.fat),
-                    serving_size=float(row.serving_size or 100),
+                    kcal=float(kcal or 0),
+                    protein=None if protein is None else float(protein),
+                    carbs=None if carbs is None else float(carbs),
+                    fat=None if fat is None else float(fat),
+                    serving_size=float(serving_size or 100),
                     source="catalog",
                 )
             )
@@ -823,12 +872,36 @@ def match_nutrition_items(
     }
 
 
+_stt_client_lock = threading.Lock()
+_stt_client: httpx.Client | None = None
+
+
+def _get_stt_client() -> httpx.Client:
+    global _stt_client
+    with _stt_client_lock:
+        if _stt_client is None or _stt_client.is_closed:
+            _stt_client = httpx.Client(timeout=STT_TIMEOUT_SECONDS)
+        return _stt_client
+
+
+def close_stt_client() -> None:
+    """Close the shared STT HTTP client on shutdown."""
+    global _stt_client
+    with _stt_client_lock:
+        if _stt_client is not None and not _stt_client.is_closed:
+            try:
+                _stt_client.close()
+            except Exception:  # noqa: BLE001 - best-effort cleanup
+                pass
+        _stt_client = None
+
+
 def transcribe_audio(audio_bytes: bytes, content_type: str, lang: str | None = None) -> str:
     if not STT_URL:
         raise HTTPException(503, "Local speech-to-text service is not configured")
     params = {"lang": lang} if lang else None
     try:
-        response = httpx.post(
+        response = _get_stt_client().post(
             f"{STT_URL}/transcribe",
             content=audio_bytes,
             params=params,

@@ -117,57 +117,30 @@ def nutrition_history(db: Session = Depends(get_db), user: User = Depends(curren
     rows = (
         db.query(
             MealEntry.day,
-            MealEntry.calories,
-            MealEntry.protein,
-            MealEntry.carbs,
-            MealEntry.fat,
+            func.coalesce(func.sum(MealEntry.calories), 0),
+            func.sum(MealEntry.protein),
+            func.sum(MealEntry.carbs),
+            func.sum(MealEntry.fat),
+            func.count(MealEntry.id),
+            func.count(MealEntry.protein),
+            func.count(MealEntry.carbs),
+            func.count(MealEntry.fat),
         )
         .filter(MealEntry.user_id == user.id, MealEntry.day >= cutoff)
+        .group_by(MealEntry.day)
+        .order_by(MealEntry.day.desc())
         .all()
     )
-    by_day: dict[str, dict] = {}
-    for day_str, calories, protein, carbs, fat in rows:
-        bucket = by_day.setdefault(
-            day_str,
-            {
-                "day": day_str,
-                "calories": 0,
-                "protein": 0.0,
-                "carbs": 0.0,
-                "fat": 0.0,
-                "has_p": False,
-                "has_c": False,
-                "has_f": False,
-                "partial_macros": False,
-            },
-        )
-        bucket["calories"] += int(calories or 0)
-        if protein is None:
-            bucket["partial_macros"] = True
-        else:
-            bucket["protein"] += float(protein)
-            bucket["has_p"] = True
-        if carbs is None:
-            bucket["partial_macros"] = True
-        else:
-            bucket["carbs"] += float(carbs)
-            bucket["has_c"] = True
-        if fat is None:
-            bucket["partial_macros"] = True
-        else:
-            bucket["fat"] += float(fat)
-            bucket["has_f"] = True
-
     return [
         {
-            "day": b["day"],
-            "calories": b["calories"],
-            "protein": round(b["protein"], 1) if b["has_p"] else None,
-            "carbs": round(b["carbs"], 1) if b["has_c"] else None,
-            "fat": round(b["fat"], 1) if b["has_f"] else None,
-            "partial_macros": b["partial_macros"],
+            "day": day_str,
+            "calories": int(total_cal or 0),
+            "protein": round(float(total_p), 1) if cnt_p else None,
+            "carbs": round(float(total_c), 1) if cnt_c else None,
+            "fat": round(float(total_f), 1) if cnt_f else None,
+            "partial_macros": (cnt_p < total_rows) or (cnt_c < total_rows) or (cnt_f < total_rows),
         }
-        for b in sorted(by_day.values(), key=lambda item: item["day"], reverse=True)
+        for day_str, total_cal, total_p, total_c, total_f, total_rows, cnt_p, cnt_c, cnt_f in rows
     ]
 
 

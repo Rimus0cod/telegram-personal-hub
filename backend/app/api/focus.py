@@ -3,6 +3,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
+from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -208,13 +209,22 @@ def sessions(
 
 @router.get("/stats")
 def stats(db: Session = Depends(get_db), user: User = Depends(current_user)):
-    rows = (
-        db.query(FocusSession)
-        .filter_by(user_id=user.id, mode="focus", completed=True)
+    base = db.query(FocusSession).filter_by(user_id=user.id, mode="focus", completed=True)
+    session_count, total_minutes = (
+        base.with_entities(
+            func.count(FocusSession.id),
+            func.coalesce(func.sum(FocusSession.duration), 0),
+        ).one()
+    )
+    recent = (
+        base.with_entities(FocusSession.finished_at, FocusSession.duration)
+        .order_by(FocusSession.finished_at.desc(), FocusSession.id.desc())
+        .limit(30)
         .all()
     )
+    recent.reverse()
     return {
-        "sessions": len(rows),
-        "focus_minutes": sum(s.duration for s in rows),
-        "history": [{"date": _normalize(s.finished_at), "duration": s.duration} for s in rows[-30:]],
+        "sessions": int(session_count or 0),
+        "focus_minutes": int(total_minutes or 0),
+        "history": [{"date": _normalize(finished_at), "duration": duration} for finished_at, duration in recent],
     }

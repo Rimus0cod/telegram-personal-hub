@@ -1,3 +1,4 @@
+from contextlib import asynccontextmanager
 import logging
 
 from fastapi import Depends, FastAPI, HTTPException
@@ -7,16 +8,27 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.api import android_updates, auth, bot_admin, bot_nutrition, focus, notes, tasks, progress, nutrition, planner, workouts
 from app.core.config import CORS_ORIGINS
+from app.core import rate_limit
 from app.core.rate_limit import enforce_rate_limit
 from app.database import SessionLocal
+from app.services import voice_gemini, voice_nutrition
 
 logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    yield
+    await rate_limit.close_limiter()
+    await voice_gemini.close_clients()
+    voice_nutrition.close_stt_client()
+
 
 # Schema changes are applied exclusively by Alembic (`alembic upgrade head`).
 # The application must not create or patch tables at import time: a fresh
 # process, a reload and multiple workers would otherwise race each other and
 # could leave databases at the same revision with different schemas.
-app=FastAPI(title="Telegram Personal Hub API",version="1.0.0",description="Personal tools authenticated with Telegram Mini App initData.")
+app=FastAPI(title="Telegram Personal Hub API",version="1.0.0",description="Personal tools authenticated with Telegram Mini App initData.",lifespan=_lifespan)
 _allowed_origins = list(dict.fromkeys([
     "http://localhost:5173",
     "https://localhost",

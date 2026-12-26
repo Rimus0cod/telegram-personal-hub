@@ -36,6 +36,13 @@ MESSAGES: dict[Lang, dict[str, str]] = {
         "meal_analyzing_photo": "📸 Анализирую фото…",
         "meal_nothing_found": "Не удалось распознать блюда в каталоге. Попробуйте сказать чётче или сфотографировать ближе.",
         "meal_ai_unavailable": "Распознавание по фото сейчас недоступно.",
+        "meal_voice_unavailable": "Распознавание голоса сейчас недоступно. Попробуйте написать блюдо текстом.",
+        "meal_unsupported_format": "Этот формат файла не поддерживается. Отправьте голосовое, фото (JPEG/PNG/WebP), аудио или текст.",
+        "meal_text_too_long": "Сообщение слишком длинное (максимум 500 символов). Опишите приём пищи короче.",
+        "meal_text_hint": (
+            "Отправь название блюда и вес текстом (например: <i>200 г творога и банан</i>), "
+            "голосовое сообщение или фото тарелки — я посчитаю КБЖУ и предложу записать в дневник."
+        ),
         "meal_rate_limited": "Лимит ИИ-распознавания исчерпан. Попробуйте позже.",
         "meal_parse_error": "Не удалось обработать сообщение. Попробуйте ещё раз.",
         "meal_too_large": "Файл слишком большой.",
@@ -65,7 +72,9 @@ MESSAGES: dict[Lang, dict[str, str]] = {
         "pro_invoice_title": "Personal Hub Pro — 30 дней",
         "pro_invoice_desc": "Безлимитный ИИ-голос, фото еды и голосовой ввод прямо в чате бота.",
         "pro_activated": "⭐️ <b>Personal Hub Pro активирован!</b>\nДействует до: {until}",
+        "payment_retry_error": "Оплата получена, но сервер не ответил вовремя. Пожалуйста, напишите в поддержку — мы активируем Pro вручную.",
         "admin_denied": "Нет доступа.",
+        "admin_invalid_args": "Неверный telegram_id или количество дней.",
     },
     "uk": {
         "fallback_name": "друже",
@@ -98,6 +107,13 @@ MESSAGES: dict[Lang, dict[str, str]] = {
         "meal_analyzing_photo": "📸 Аналізую фото…",
         "meal_nothing_found": "Не вдалося розпізнати страви в каталозі. Спробуйте сказати чіткіше або сфотографувати ближче.",
         "meal_ai_unavailable": "Розпізнавання за фото зараз недоступне.",
+        "meal_voice_unavailable": "Розпізнавання голосу зараз недоступне. Спробуйте написати страву текстом.",
+        "meal_unsupported_format": "Цей формат файлу не підтримується. Надішліть голосове, фото (JPEG/PNG/WebP), аудіо або текст.",
+        "meal_text_too_long": "Повідомлення занадто довге (максимум 500 символів). Опишіть прийом їжі коротше.",
+        "meal_text_hint": (
+            "Надішли назву страви та вагу текстом (наприклад: <i>200 г сиру і банан</i>), "
+            "голосове повідомлення або фото тарілки — я порахую КБЖВ і запропоную записати в щоденник."
+        ),
         "meal_rate_limited": "Ліміт ШІ-розпізнавання вичерпано. Спробуйте пізніше.",
         "meal_parse_error": "Не вдалося обробити повідомлення. Спробуйте ще раз.",
         "meal_too_large": "Файл занадто великий.",
@@ -127,7 +143,9 @@ MESSAGES: dict[Lang, dict[str, str]] = {
         "pro_invoice_title": "Personal Hub Pro — 30 днів",
         "pro_invoice_desc": "Безлімітний ШІ-голос, фото їжі та голосовий ввід просто в чаті бота.",
         "pro_activated": "⭐️ <b>Personal Hub Pro активовано!</b>\nДіє до: {until}",
+        "payment_retry_error": "Оплату отримано, але сервер не відповів вчасно. Будь ласка, напишіть у підтримку — ми активуємо Pro вручну.",
         "admin_denied": "Немає доступу.",
+        "admin_invalid_args": "Невірний telegram_id або кількість днів.",
     },
     "en": {
         "fallback_name": "friend",
@@ -160,6 +178,13 @@ MESSAGES: dict[Lang, dict[str, str]] = {
         "meal_analyzing_photo": "📸 Analyzing meal photo…",
         "meal_nothing_found": "Couldn't match any foods in the catalog. Try speaking clearly or taking a closer photo.",
         "meal_ai_unavailable": "Photo recognition is currently unavailable.",
+        "meal_voice_unavailable": "Voice transcription is currently unavailable. Try typing the meal as text.",
+        "meal_unsupported_format": "This file format is not supported. Please send a voice note, photo (JPEG/PNG/WebP), audio, or text.",
+        "meal_text_too_long": "Message is too long (maximum 500 characters). Please keep it shorter.",
+        "meal_text_hint": (
+            "Send a meal description as text (for example: <i>200 g cottage cheese and a banana</i>), "
+            "a voice note, or a plate photo — I'll estimate macros and let you save it to your diary."
+        ),
         "meal_rate_limited": "AI recognition limit reached. Try again later.",
         "meal_parse_error": "Could not process message. Please try again.",
         "meal_too_large": "File is too large.",
@@ -189,7 +214,9 @@ MESSAGES: dict[Lang, dict[str, str]] = {
         "pro_invoice_title": "Personal Hub Pro — 30 days",
         "pro_invoice_desc": "Unlimited AI voice, meal photo recognition, and bot chat logging.",
         "pro_activated": "⭐️ <b>Personal Hub Pro activated!</b>\nActive until: {until}",
+        "payment_retry_error": "Payment received, but the server didn't respond in time. Please contact support and we'll activate Pro manually.",
         "admin_denied": "Access denied.",
+        "admin_invalid_args": "Invalid telegram_id or number of days.",
     },
 }
 

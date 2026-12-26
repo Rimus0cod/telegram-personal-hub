@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 
 import httpx
 from fastapi import HTTPException
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.core import config
@@ -111,6 +112,12 @@ def create_challenge(
     now = _utc_now()
     expires_at = now + timedelta(seconds=CHALLENGE_TTL_SECONDS)
 
+    # Opportunistically remove expired challenges older than 24h.
+    stale_cutoff = now - timedelta(hours=24)
+    db.query(MobileAuthChallenge).filter(
+        MobileAuthChallenge.expires_at < stale_cutoff
+    ).delete(synchronize_session=False)
+
     row = MobileAuthChallenge(
         challenge_id=challenge_id,
         nonce_hash=hash_token(raw_nonce),
@@ -181,6 +188,17 @@ def create_user_session(
     device_name: str,
 ) -> tuple[str, str, int]:
     now = _utc_now()
+    # Prune sessions that are long expired or long revoked; keep recent rows so
+    # refresh token reuse detection continues to work.
+    stale_cutoff = now - timedelta(days=7)
+    db.query(UserSession).filter(
+        UserSession.user_id == user.id,
+        or_(
+            UserSession.refresh_expires_at < stale_cutoff,
+            UserSession.revoked_at < stale_cutoff,
+        ),
+    ).delete(synchronize_session=False)
+
     access_token = generate_secret_token()
     refresh_token = generate_secret_token()
     session = UserSession(
@@ -253,6 +271,7 @@ def refresh_session(db: Session, *, refresh_token: str) -> tuple[User, str, str,
     reused = (
         db.query(UserSession)
         .filter(UserSession.previous_refresh_token_hash == token_hash)
+        .with_for_update()
         .first()
     )
     if reused is not None:
@@ -264,6 +283,7 @@ def refresh_session(db: Session, *, refresh_token: str) -> tuple[User, str, str,
     session = (
         db.query(UserSession)
         .filter(UserSession.refresh_token_hash == token_hash)
+        .with_for_update()
         .first()
     )
     if (

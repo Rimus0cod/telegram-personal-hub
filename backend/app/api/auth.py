@@ -1,6 +1,7 @@
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -23,7 +24,6 @@ from app.services.mobile_auth import (
     revoke_session_by_access_token,
     verify_bot_signature,
 )
-from app.services.telegram_auth import validate_init_data
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 public_router = APIRouter(prefix="/auth/mobile", tags=["mobile-auth"])
@@ -62,12 +62,10 @@ def me(db: Session = Depends(get_db), user: User = Depends(current_user)):
 def tma_session(
     authorization: str | None = Header(default=None),
     db: Session = Depends(get_db),
+    user: User = Depends(current_user),
 ):
     if not authorization or not authorization.startswith("tma "):
         raise HTTPException(401, "Telegram initData required")
-    data = validate_init_data(authorization[4:])
-    profile = validate_telegram_profile(data)
-    user = upsert_telegram_user(db, profile)
     access_token, refresh_token, expires_in = create_user_session(
         db,
         user=user,
@@ -186,19 +184,22 @@ async def mobile_auth_approve(
     except Exception:
         raise HTTPException(422, "Invalid approval payload") from None
 
-    user: User | None = None
-    if payload.approved:
-        if payload.telegram_user is None:
-            raise HTTPException(422, "telegram_user is required when approved")
-        profile = validate_telegram_profile(payload.telegram_user.model_dump())
-        user = upsert_telegram_user(db, profile)
+    def _approve() -> str:
+        user: User | None = None
+        if payload.approved:
+            if payload.telegram_user is None:
+                raise HTTPException(422, "telegram_user is required when approved")
+            profile = validate_telegram_profile(payload.telegram_user.model_dump())
+            user = upsert_telegram_user(db, profile)
 
-    status = approve_or_deny_challenge(
-        db,
-        nonce=payload.nonce,
-        approved=payload.approved,
-        user=user,
-    )
+        return approve_or_deny_challenge(
+            db,
+            nonce=payload.nonce,
+            approved=payload.approved,
+            user=user,
+        )
+
+    status = await run_in_threadpool(_approve)
     return {"status": status}
 
 

@@ -276,3 +276,92 @@ def test_evening_reminder_skips_water_and_completed_workout(api, monkeypatch):
     due = api.client.post("/api/v1/nutrition/bot/reminders/due", content=raw_due, headers=_signed_headers(raw_due))
     assert due.status_code == 200
     assert due.json()["due"] == []
+
+
+def test_bot_text_parse_isolation_and_validation(api, monkeypatch):
+    from app.models.models import PersonalFood
+
+    monkeypatch.setattr(config, "BOT_TOKEN", "test-bot-token")
+    db = api.Session()
+    try:
+        db.add(
+            PersonalFood(
+                user_id=api.user1.id,
+                name="Секретный батончик",
+                kcal=300,
+                protein=20.0,
+                carbs=30.0,
+                fat=10.0,
+                serving_size=60,
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    # Empty text rejected with 422
+    empty_payload = {
+        "telegram_user": {"id": api.user1.telegram_id, "first_name": "One"},
+        "lang": "ru",
+        "kind": "text",
+        "text": "   ",
+    }
+    raw_empty = json.dumps(empty_payload, separators=(",", ":")).encode("utf-8")
+    r_empty = api.client.post("/api/v1/nutrition/bot/parse", content=raw_empty, headers=_signed_headers(raw_empty))
+    assert r_empty.status_code == 422
+
+    # User 1 matches their private food via local text parser
+    u1_payload = {
+        "telegram_user": {"id": api.user1.telegram_id, "first_name": "One"},
+        "lang": "ru",
+        "kind": "text",
+        "text": "60 г секретный батончик и стакан воды",
+    }
+    raw_u1 = json.dumps(u1_payload, separators=(",", ":")).encode("utf-8")
+    r_u1 = api.client.post("/api/v1/nutrition/bot/parse", content=raw_u1, headers=_signed_headers(raw_u1))
+    assert r_u1.status_code == 200
+    body1 = r_u1.json()
+    assert body1["provider"] == "local"
+    assert body1["water_ml"] == 250
+    assert any(item["matched"] and item["name"] == "Секретный батончик" for item in body1["items"])
+
+    # User 2 must not match User 1's private food
+    u2_payload = {
+        "telegram_user": {"id": api.user2.telegram_id, "first_name": "Two"},
+        "lang": "ru",
+        "kind": "text",
+        "text": "60 г секретный батончик",
+    }
+    raw_u2 = json.dumps(u2_payload, separators=(",", ":")).encode("utf-8")
+    r_u2 = api.client.post("/api/v1/nutrition/bot/parse", content=raw_u2, headers=_signed_headers(raw_u2))
+    assert r_u2.status_code == 200
+    assert all(not item["matched"] for item in r_u2.json()["items"])
+
+
+def test_bot_log_rejects_empty_payload(api, monkeypatch):
+    monkeypatch.setattr(config, "BOT_TOKEN", "test-bot-token")
+    payload = {
+        "telegram_user": {"id": api.user1.telegram_id, "first_name": "One"},
+        "water_ml": 0,
+        "items": [],
+    }
+    raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    r = api.client.post("/api/v1/nutrition/bot/log", content=raw, headers=_signed_headers(raw))
+    assert r.status_code == 422
+
+
+def test_voice_gemini_normalizes_opus_and_xwav(monkeypatch):
+    import asyncio
+
+    seen_mimes: list[str] = []
+
+    async def fake_call(_prompt: str, mime: str, _data: bytes, timeout_s: float = 10.0):
+        seen_mimes.append(mime)
+        return None
+
+    monkeypatch.setattr(voice_gemini, "available", lambda: True)
+    monkeypatch.setattr(voice_gemini, "_call_gemini", fake_call)
+
+    asyncio.run(voice_gemini.extract(b"abc", "audio/opus; codecs=opus"))
+    asyncio.run(voice_gemini.extract(b"abc", "audio/x-wav"))
+    assert seen_mimes == ["audio/ogg", "audio/wav"]

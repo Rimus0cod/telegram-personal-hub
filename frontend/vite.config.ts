@@ -14,4 +14,14 @@ const stripTelegramScriptPlugin: Plugin = {
 export default defineConfig(({ mode }) => ({
   plugins: [react(), ...(mode === 'android' ? [stripTelegramScriptPlugin] : [])],
   server: { host: '0.0.0.0' },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          'vendor-react': ['react', 'react-dom'],
+          'vendor-query': ['@tanstack/react-query'],
+        },
+      },
+    },
+  },
 }));

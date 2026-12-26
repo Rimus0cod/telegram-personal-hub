@@ -204,7 +204,11 @@ export default function App(){
  useEffect(()=>{initTelegramWebApp();if(isNativeAndroid())void cancelFocusTimerNotification()},[]);
  useEffect(()=>{
   if(!authToken)return;
+  let lastSyncAt=0;
   const syncOnResume=()=>{
+   const now=Date.now();
+   if(now-lastSyncAt<10_000)return;
+   lastSyncAt=now;
    void qc.invalidateQueries({queryKey:['me']});
    void qc.invalidateQueries({queryKey:workoutKeys.sessions.active()});
    void qc.invalidateQueries({queryKey:['tasks']});

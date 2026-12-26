@@ -1,9 +1,13 @@
 """HMAC-signed bot endpoints for admin analytics, manual Pro grants, and Stars billing."""
 
+from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
+import threading
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
+from sqlalchemy import case, func
 from sqlalchemy.orm import Session
 
 from app.core import config
@@ -21,6 +25,10 @@ from app.services import plans
 from app.services.mobile_auth import verify_bot_signature
 
 router = APIRouter(prefix="/bot", tags=["bot-admin"])
+
+_MAX_SEEN_PAYMENTS = 1024
+_seen_payments_lock = threading.Lock()
+_seen_payments: OrderedDict[tuple[int, str], str] = OrderedDict()
 
 
 class AdminStatsInput(BaseModel):
@@ -51,31 +59,110 @@ def _require_admin(admin_telegram_id: int) -> None:
         raise HTTPException(403, "Admin access required")
 
 
-def _active_user_ids_since(db: Session, since_utc: datetime, since_day: str) -> set[int]:
-    ids: set[int] = set()
-    for (uid,) in db.query(MealEntry.user_id).filter(MealEntry.day >= since_day).distinct().all():
-        ids.add(uid)
-    for (uid,) in (
-        db.query(WaterLog.user_id)
-        .filter(WaterLog.day >= since_day, WaterLog.ml > 0)
+def _as_utc(value: datetime) -> datetime:
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
+def _compute_admin_stats(db: Session) -> dict:
+    now_utc = datetime.now(timezone.utc)
+    since_24h = now_utc - timedelta(hours=24)
+    since_7d = now_utc - timedelta(days=7)
+    day_24h = now_utc.date().isoformat()
+    day_7d = (now_utc - timedelta(days=6)).date().isoformat()
+
+    user_stats = db.query(
+        func.count(User.id),
+        func.coalesce(func.sum(case((User.created_at >= since_24h, 1), else_=0)), 0),
+        func.coalesce(func.sum(case((User.created_at >= since_7d, 1), else_=0)), 0),
+        func.coalesce(
+            func.sum(case(((User.pro_until.is_not(None)) & (User.pro_until > now_utc), 1), else_=0)),
+            0,
+        ),
+    ).one()
+
+    meal_stats = db.query(
+        func.count(MealEntry.id),
+        func.coalesce(func.sum(case((MealEntry.day >= day_24h, 1), else_=0)), 0),
+        func.coalesce(func.sum(case((MealEntry.day >= day_7d, 1), else_=0)), 0),
+    ).one()
+
+    workout_stats = (
+        db.query(
+            func.count(WorkoutSession.id),
+            func.coalesce(func.sum(case((WorkoutSession.finished_at >= since_24h, 1), else_=0)), 0),
+            func.coalesce(func.sum(case((WorkoutSession.finished_at >= since_7d, 1), else_=0)), 0),
+        )
+        .filter(WorkoutSession.status == "completed")
+        .one()
+    )
+
+    ai_stats = db.query(
+        func.count(AiUsageEvent.id),
+        func.coalesce(func.sum(case((AiUsageEvent.created_at >= since_24h, 1), else_=0)), 0),
+        func.coalesce(func.sum(case((AiUsageEvent.created_at >= since_7d, 1), else_=0)), 0),
+    ).one()
+
+    # Single-pass active user computation over the 7-day window.
+    dau_ids: set[int] = set()
+    wau_ids: set[int] = set()
+    for uid, day_val in (
+        db.query(MealEntry.user_id, MealEntry.day)
+        .filter(MealEntry.day >= day_7d)
         .distinct()
         .all()
     ):
-        ids.add(uid)
-    for (uid,) in db.query(BodyWeight.user_id).filter(BodyWeight.day >= since_day).distinct().all():
-        ids.add(uid)
-    for (uid,) in (
-        db.query(WorkoutSession.user_id)
+        wau_ids.add(uid)
+        if day_val >= day_24h:
+            dau_ids.add(uid)
+    for uid, day_val in (
+        db.query(WaterLog.user_id, WaterLog.day)
+        .filter(WaterLog.day >= day_7d, WaterLog.ml > 0)
+        .distinct()
+        .all()
+    ):
+        wau_ids.add(uid)
+        if day_val >= day_24h:
+            dau_ids.add(uid)
+    for uid, day_val in (
+        db.query(BodyWeight.user_id, BodyWeight.day)
+        .filter(BodyWeight.day >= day_7d)
+        .distinct()
+        .all()
+    ):
+        wau_ids.add(uid)
+        if day_val >= day_24h:
+            dau_ids.add(uid)
+    for uid, finished_at in (
+        db.query(WorkoutSession.user_id, WorkoutSession.finished_at)
         .filter(
             WorkoutSession.status == "completed",
             WorkoutSession.finished_at.is_not(None),
-            WorkoutSession.finished_at >= since_utc,
+            WorkoutSession.finished_at >= since_7d,
         )
-        .distinct()
         .all()
     ):
-        ids.add(uid)
-    return ids
+        wau_ids.add(uid)
+        if _as_utc(finished_at) >= since_24h:
+            dau_ids.add(uid)
+
+    return {
+        "total_users": int(user_stats[0] or 0),
+        "new_users_24h": int(user_stats[1] or 0),
+        "new_users_7d": int(user_stats[2] or 0),
+        "dau_24h": len(dau_ids),
+        "wau_7d": len(wau_ids),
+        "meals_total": int(meal_stats[0] or 0),
+        "meals_24h": int(meal_stats[1] or 0),
+        "meals_7d": int(meal_stats[2] or 0),
+        "workouts_total": int(workout_stats[0] or 0),
+        "workouts_24h": int(workout_stats[1] or 0),
+        "workouts_7d": int(workout_stats[2] or 0),
+        "ai_requests_total": int(ai_stats[0] or 0),
+        "ai_requests_24h": int(ai_stats[1] or 0),
+        "ai_requests_7d": int(ai_stats[2] or 0),
+        "pro_active_users": int(user_stats[3] or 0),
+        "pro_enforcement_enabled": config.PRO_ENFORCEMENT_ENABLED,
+    }
 
 
 @router.post("/admin/stats")
@@ -92,56 +179,7 @@ async def bot_admin_stats(
     except Exception:
         raise HTTPException(422, "Invalid admin stats payload") from None
     _require_admin(payload.admin_telegram_id)
-
-    now_utc = datetime.now(timezone.utc)
-    since_24h = now_utc - timedelta(hours=24)
-    since_7d = now_utc - timedelta(days=7)
-    day_24h = now_utc.date().isoformat()
-    day_7d = (now_utc - timedelta(days=6)).date().isoformat()
-
-    total_users = db.query(User.id).count()
-    new_users_24h = db.query(User.id).filter(User.created_at >= since_24h).count()
-    new_users_7d = db.query(User.id).filter(User.created_at >= since_7d).count()
-    pro_active_users = (
-        db.query(User.id)
-        .filter(User.pro_until.is_not(None), User.pro_until > now_utc)
-        .count()
-    )
-
-    dau_24h = len(_active_user_ids_since(db, since_24h, day_24h))
-    wau_7d = len(_active_user_ids_since(db, since_7d, day_7d))
-
-    meals_total = db.query(MealEntry.id).count()
-    meals_24h = db.query(MealEntry.id).filter(MealEntry.day >= day_24h).count()
-    meals_7d = db.query(MealEntry.id).filter(MealEntry.day >= day_7d).count()
-
-    completed_workouts = db.query(WorkoutSession.id).filter(WorkoutSession.status == "completed")
-    workouts_total = completed_workouts.count()
-    workouts_24h = completed_workouts.filter(WorkoutSession.finished_at >= since_24h).count()
-    workouts_7d = completed_workouts.filter(WorkoutSession.finished_at >= since_7d).count()
-
-    ai_requests_total = db.query(AiUsageEvent.id).count()
-    ai_requests_24h = db.query(AiUsageEvent.id).filter(AiUsageEvent.created_at >= since_24h).count()
-    ai_requests_7d = db.query(AiUsageEvent.id).filter(AiUsageEvent.created_at >= since_7d).count()
-
-    return {
-        "total_users": total_users,
-        "new_users_24h": new_users_24h,
-        "new_users_7d": new_users_7d,
-        "dau_24h": dau_24h,
-        "wau_7d": wau_7d,
-        "meals_total": meals_total,
-        "meals_24h": meals_24h,
-        "meals_7d": meals_7d,
-        "workouts_total": workouts_total,
-        "workouts_24h": workouts_24h,
-        "workouts_7d": workouts_7d,
-        "ai_requests_total": ai_requests_total,
-        "ai_requests_24h": ai_requests_24h,
-        "ai_requests_7d": ai_requests_7d,
-        "pro_active_users": pro_active_users,
-        "pro_enforcement_enabled": config.PRO_ENFORCEMENT_ENABLED,
-    }
+    return await run_in_threadpool(_compute_admin_stats, db)
 
 
 @router.post("/admin/pro")
@@ -159,16 +197,19 @@ async def bot_admin_set_pro(
         raise HTTPException(422, "Invalid admin pro payload") from None
     _require_admin(payload.admin_telegram_id)
 
-    target = db.query(User).filter(User.telegram_id == payload.target_telegram_id).first()
-    if target is None:
-        raise HTTPException(404, "User not found")
-    plans.extend_pro(target, payload.days)
-    db.commit()
-    return {
-        "telegram_id": target.telegram_id,
-        "is_pro": plans.is_pro(target),
-        "pro_until": target.pro_until.isoformat() if target.pro_until else None,
-    }
+    def _update_pro() -> dict:
+        target = db.query(User).filter(User.telegram_id == payload.target_telegram_id).first()
+        if target is None:
+            raise HTTPException(404, "User not found")
+        plans.extend_pro(target, payload.days)
+        db.commit()
+        return {
+            "telegram_id": target.telegram_id,
+            "is_pro": plans.is_pro(target),
+            "pro_until": target.pro_until.isoformat() if target.pro_until else None,
+        }
+
+    return await run_in_threadpool(_update_pro)
 
 
 @router.post("/billing/activate-pro")
@@ -186,11 +227,32 @@ async def bot_activate_pro(
         raise HTTPException(422, "Invalid billing payload") from None
 
     profile = validate_telegram_profile(payload.telegram_user.model_dump())
-    user = upsert_telegram_user(db, profile)
-    plans.extend_pro(user, payload.days)
-    db.commit()
-    return {
-        "telegram_id": user.telegram_id,
-        "is_pro": True,
-        "pro_until": user.pro_until.isoformat() if user.pro_until else None,
-    }
+
+    def _activate() -> dict:
+        user = upsert_telegram_user(db, profile)
+        dedup_key = (user.id, payload.payment_id)
+        with _seen_payments_lock:
+            cached_until = _seen_payments.get(dedup_key)
+            if cached_until is not None:
+                _seen_payments.move_to_end(dedup_key)
+                return {
+                    "telegram_id": user.telegram_id,
+                    "is_pro": True,
+                    "pro_until": cached_until,
+                }
+        plans.extend_pro(user, payload.days)
+        db.commit()
+        pro_until_iso = user.pro_until.isoformat() if user.pro_until else None
+        if pro_until_iso is not None:
+            with _seen_payments_lock:
+                _seen_payments[dedup_key] = pro_until_iso
+                _seen_payments.move_to_end(dedup_key)
+                while len(_seen_payments) > _MAX_SEEN_PAYMENTS:
+                    _seen_payments.popitem(last=False)
+        return {
+            "telegram_id": user.telegram_id,
+            "is_pro": True,
+            "pro_until": pro_until_iso,
+        }
+
+    return await run_in_threadpool(_activate)
